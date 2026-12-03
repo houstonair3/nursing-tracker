@@ -13,16 +13,19 @@ import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 type Side = 'left' | 'right';
-type Tab = 'timer' | 'history';
+type Tab = 'feed' | 'history';
+// The steps of recording a feed
+type Stage = 'idle' | 'feeding' | 'review';
 
-// One saved feed
+// One saved feed, which can include both sides
 type Feed = {
   id: string;
-  side: Side;
   startTime: number; // when the feed started (a timestamp in milliseconds)
-  duration: number; // how long it lasted, in milliseconds
-  ounces?: number; // optional: amount for this side
-  notes?: string; // optional: free text
+  leftDuration: number; // time on the left side, in milliseconds
+  rightDuration: number; // time on the right side, in milliseconds
+  leftOunces?: number;
+  rightOunces?: number;
+  notes?: string;
 };
 
 const STORAGE_KEY = 'feeds';
@@ -62,37 +65,81 @@ function dayKey(date: Date) {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
 }
 
-function sideLabel(side: Side) {
-  return side === 'left' ? 'Left' : 'Right';
+// Builds "Left 14 min · Right 10 min", skipping a side with no time
+function describeDurations(left: number, right: number) {
+  const parts: string[] = [];
+  if (left > 0) parts.push(`Left ${formatDuration(left)}`);
+  if (right > 0) parts.push(`Right ${formatDuration(right)}`);
+  return parts.length > 0 ? parts.join(' · ') : 'No time recorded';
+}
+
+// Builds "Left 2.5 oz · Right 3 oz", or an empty string if no ounces were entered
+function describeOunces(left?: number, right?: number) {
+  const parts: string[] = [];
+  if (left !== undefined) parts.push(`Left ${left} oz`);
+  if (right !== undefined) parts.push(`Right ${right} oz`);
+  return parts.join(' · ');
+}
+
+// Turns typed text into a number (some keyboards type a comma instead of a decimal point)
+function parseOunces(text: string) {
+  const amount = parseFloat(text.replace(',', '.'));
+  return Number.isNaN(amount) ? undefined : amount;
+}
+
+// Feeds saved by the earlier version had one side each. This converts them to the new shape.
+function migrateFeed(old: any): Feed {
+  if (old.leftDuration !== undefined) return old;
+  const isLeft = old.side === 'left';
+  return {
+    id: old.id,
+    startTime: old.startTime,
+    leftDuration: isLeft ? old.duration : 0,
+    rightDuration: isLeft ? 0 : old.duration,
+    leftOunces: isLeft ? old.ounces : undefined,
+    rightOunces: isLeft ? undefined : old.ounces,
+    notes: old.notes,
+  };
 }
 
 export default function App() {
   // Which screen is showing
-  const [tab, setTab] = useState<Tab>('timer');
+  const [tab, setTab] = useState<Tab>('feed');
   // All saved feeds
   const [feeds, setFeeds] = useState<Feed[]>([]);
-  // Which side is being timed right now (null means no feed in progress)
-  const [activeSide, setActiveSide] = useState<Side | null>(null);
+
+  // Which step of recording a feed we are on
+  const [stage, setStage] = useState<Stage>('idle');
   // When the current feed started
-  const [startTime, setStartTime] = useState<number | null>(null);
-  // How long the feed has lasted, in milliseconds
-  const [elapsed, setElapsed] = useState(0);
+  const [feedStart, setFeedStart] = useState<number | null>(null);
+  // Time already counted for each side, in milliseconds
+  const [leftMs, setLeftMs] = useState(0);
+  const [rightMs, setRightMs] = useState(0);
+  // Which side is running right now (null means paused)
+  const [activeSide, setActiveSide] = useState<Side | null>(null);
+  // When the running side was started
+  const [segmentStart, setSegmentStart] = useState<number | null>(null);
+  // The current time, refreshed every second while a side is running
+  const [now, setNow] = useState(Date.now());
+
+  // What is typed on the summary screen
+  const [leftOuncesText, setLeftOuncesText] = useState('');
+  const [rightOuncesText, setRightOuncesText] = useState('');
+  const [notesText, setNotesText] = useState('');
 
   // Load the saved feeds when the app opens
   useEffect(() => {
     AsyncStorage.getItem(STORAGE_KEY).then((saved) => {
-      if (saved) setFeeds(JSON.parse(saved));
+      if (saved) setFeeds(JSON.parse(saved).map(migrateFeed));
     });
   }, []);
 
-  // While a feed is running, update the elapsed time every second
+  // While a side is running, refresh the clock every second
   useEffect(() => {
-    if (activeSide === null || startTime === null) return;
-    const interval = setInterval(() => {
-      setElapsed(Date.now() - startTime);
-    }, 1000);
+    if (activeSide === null) return;
+    const interval = setInterval(() => setNow(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [activeSide, startTime]);
+  }, [activeSide]);
 
   // Updates the feeds on screen and saves them on the phone
   function saveFeeds(next: Feed[]) {
@@ -100,30 +147,82 @@ export default function App() {
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   }
 
-  function handlePress(side: Side) {
-    const now = Date.now();
+  // A side's total so far, including the part that is still running
+  function sideTotal(side: Side) {
+    const counted = side === 'left' ? leftMs : rightMs;
+    if (activeSide !== side || segmentStart === null) return counted;
+    return counted + Math.max(0, now - segmentStart);
+  }
 
-    // If a feed is running, save it (this happens on stop and on switching sides)
-    if (activeSide !== null && startTime !== null) {
-      const finished: Feed = {
-        id: String(startTime),
-        side: activeSide,
-        startTime,
-        duration: now - startTime,
-      };
-      saveFeeds([...feeds, finished]);
-    }
+  // Adds the running side's time to that side's total
+  function countRunningSide(at: number) {
+    if (activeSide === null || segmentStart === null) return;
+    const segment = at - segmentStart;
+    if (activeSide === 'left') setLeftMs(leftMs + segment);
+    else setRightMs(rightMs + segment);
+  }
+
+  function startFeed() {
+    setFeedStart(Date.now());
+    setStage('feeding');
+  }
+
+  function handleSidePress(side: Side) {
+    const at = Date.now();
+    countRunningSide(at);
 
     if (activeSide === side) {
-      // Tapped the running side: stop the feed
-      setElapsed(now - (startTime ?? now));
+      // Tapped the running side: pause
       setActiveSide(null);
+      setSegmentStart(null);
     } else {
-      // Start a feed on this side (or switch sides)
+      // Start this side (or switch to it)
       setActiveSide(side);
-      setStartTime(now);
-      setElapsed(0);
+      setSegmentStart(at);
+      setNow(at);
     }
+  }
+
+  function finishFeed() {
+    countRunningSide(Date.now());
+    setActiveSide(null);
+    setSegmentStart(null);
+    setStage('review');
+  }
+
+  // Clears everything so the next feed starts fresh
+  function resetFeed() {
+    setStage('idle');
+    setFeedStart(null);
+    setLeftMs(0);
+    setRightMs(0);
+    setActiveSide(null);
+    setSegmentStart(null);
+    setLeftOuncesText('');
+    setRightOuncesText('');
+    setNotesText('');
+  }
+
+  function saveCurrentFeed() {
+    if (feedStart === null) return;
+    const feed: Feed = {
+      id: String(feedStart),
+      startTime: feedStart,
+      leftDuration: leftMs,
+      rightDuration: rightMs,
+      leftOunces: parseOunces(leftOuncesText),
+      rightOunces: parseOunces(rightOuncesText),
+      notes: notesText.trim() || undefined,
+    };
+    saveFeeds([...feeds, feed]);
+    resetFeed();
+  }
+
+  function confirmDiscard() {
+    Alert.alert('Discard this feed?', 'It will not be saved.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Discard', style: 'destructive', onPress: resetFeed },
+    ]);
   }
 
   function deleteFeed(id: string) {
@@ -135,39 +234,95 @@ export default function App() {
     saveFeeds(feeds.map((feed) => (feed.id === updated.id ? updated : feed)));
   }
 
+  // The line above the timer
+  let status = 'Tap a side to start';
+  if (activeSide) status = `Feeding on the ${activeSide} side`;
+  else if (leftMs + rightMs > 0) status = 'Paused';
+
   return (
     <View style={styles.container}>
       <StatusBar style="light" />
 
       <View style={styles.screen}>
-        {tab === 'timer' ? (
-          <View style={styles.timerScreen}>
-            <Text style={styles.status}>
-              {activeSide ? `Feeding on the ${activeSide} side` : 'Tap a side to start'}
-            </Text>
+        {tab === 'feed' && stage === 'idle' && (
+          <View style={styles.centered}>
+            <Text style={styles.status}>Ready when you are</Text>
+            <Pressable onPress={startFeed} style={styles.startButton}>
+              <Text style={styles.startLabel}>Start feed</Text>
+            </Pressable>
+          </View>
+        )}
 
-            <Text style={styles.timer}>{formatTime(elapsed)}</Text>
+        {tab === 'feed' && stage === 'feeding' && (
+          <View style={styles.centered}>
+            <Text style={styles.status}>{status}</Text>
+            <Text style={styles.timer}>{formatTime(sideTotal('left') + sideTotal('right'))}</Text>
 
             <View style={styles.buttonRow}>
               <SideButton
                 label="Left"
+                time={formatTime(sideTotal('left'))}
                 active={activeSide === 'left'}
-                onPress={() => handlePress('left')}
+                onPress={() => handleSidePress('left')}
               />
               <SideButton
                 label="Right"
+                time={formatTime(sideTotal('right'))}
                 active={activeSide === 'right'}
-                onPress={() => handlePress('right')}
+                onPress={() => handleSidePress('right')}
               />
             </View>
+
+            <Pressable onPress={finishFeed} style={styles.finishButton}>
+              <Text style={styles.finishLabel}>Finish feed</Text>
+            </Pressable>
           </View>
-        ) : (
+        )}
+
+        {tab === 'feed' && stage === 'review' && (
+          <ScrollView
+            contentContainerStyle={styles.review}
+            keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
+            automaticallyAdjustKeyboardInsets
+          >
+            <Text style={styles.reviewTitle}>Feed summary</Text>
+            <Text style={styles.reviewLine}>
+              Started at {formatClock(feedStart ?? Date.now())} · {formatDuration(leftMs + rightMs)} total
+            </Text>
+            <Text style={styles.reviewLine}>{describeDurations(leftMs, rightMs)}</Text>
+
+            <DetailsFields
+              leftOunces={leftOuncesText}
+              rightOunces={rightOuncesText}
+              notes={notesText}
+              onChangeLeft={setLeftOuncesText}
+              onChangeRight={setRightOuncesText}
+              onChangeNotes={setNotesText}
+            />
+
+            <Pressable onPress={saveCurrentFeed} style={styles.primaryButton}>
+              <Text style={styles.primaryLabel}>Save feed</Text>
+            </Pressable>
+
+            <View style={styles.reviewLinks}>
+              <Pressable onPress={() => setStage('feeding')} hitSlop={12}>
+                <Text style={styles.linkText}>Back to timer</Text>
+              </Pressable>
+              <Pressable onPress={confirmDiscard} hitSlop={12}>
+                <Text style={styles.linkDanger}>Discard</Text>
+              </Pressable>
+            </View>
+          </ScrollView>
+        )}
+
+        {tab === 'history' && (
           <History feeds={feeds} onDelete={deleteFeed} onUpdate={updateFeed} />
         )}
       </View>
 
       <View style={styles.tabBar}>
-        <TabButton label="Timer" active={tab === 'timer'} onPress={() => setTab('timer')} />
+        <TabButton label="Feed" active={tab === 'feed'} onPress={() => setTab('feed')} />
         <TabButton label="History" active={tab === 'history'} onPress={() => setTab('history')} />
       </View>
     </View>
@@ -189,8 +344,9 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   // The feed being edited (null means the edit box is closed)
   const [editing, setEditing] = useState<Feed | null>(null);
   // What is typed in the edit box
-  const [ouncesText, setOuncesText] = useState('');
-  const [notesText, setNotesText] = useState('');
+  const [editLeft, setEditLeft] = useState('');
+  const [editRight, setEditRight] = useState('');
+  const [editNotes, setEditNotes] = useState('');
 
   // Count the feeds on each day
   const counts: Record<string, number> = {};
@@ -212,9 +368,17 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   const dayFeeds = feeds
     .filter((feed) => dayKey(new Date(feed.startTime)) === selectedKey)
     .sort((a, b) => a.startTime - b.startTime);
-  const totalMs = dayFeeds.reduce((sum, feed) => sum + feed.duration, 0);
+  const totalMs = dayFeeds.reduce(
+    (sum, feed) => sum + feed.leftDuration + feed.rightDuration,
+    0
+  );
   const totalOunces =
-    Math.round(dayFeeds.reduce((sum, feed) => sum + (feed.ounces ?? 0), 0) * 100) / 100;
+    Math.round(
+      dayFeeds.reduce(
+        (sum, feed) => sum + (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0),
+        0
+      ) * 100
+    ) / 100;
 
   // The line under the day title, like "6 feeds · 1h 42m total · 12.5 oz"
   let summary = 'No feeds on this day';
@@ -230,7 +394,7 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   function confirmDelete(feed: Feed) {
     Alert.alert(
       'Delete this feed?',
-      `${formatClock(feed.startTime)}, ${feed.side} side, ${formatDuration(feed.duration)}`,
+      `${formatClock(feed.startTime)}, ${describeDurations(feed.leftDuration, feed.rightDuration)}`,
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Delete', style: 'destructive', onPress: () => onDelete(feed.id) },
@@ -241,18 +405,18 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   // Opens the edit box, filled in with what the feed already has
   function openEditor(feed: Feed) {
     setEditing(feed);
-    setOuncesText(feed.ounces !== undefined ? String(feed.ounces) : '');
-    setNotesText(feed.notes ?? '');
+    setEditLeft(feed.leftOunces !== undefined ? String(feed.leftOunces) : '');
+    setEditRight(feed.rightOunces !== undefined ? String(feed.rightOunces) : '');
+    setEditNotes(feed.notes ?? '');
   }
 
   function saveEdit() {
     if (editing === null) return;
-    // Some keyboards type a comma instead of a decimal point
-    const amount = parseFloat(ouncesText.replace(',', '.'));
     onUpdate({
       ...editing,
-      ounces: Number.isNaN(amount) ? undefined : amount,
-      notes: notesText.trim() || undefined,
+      leftOunces: parseOunces(editLeft),
+      rightOunces: parseOunces(editRight),
+      notes: editNotes.trim() || undefined,
     });
     setEditing(null);
   }
@@ -303,25 +467,27 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
         </Text>
         <Text style={styles.daySummary}>{summary}</Text>
         {dayFeeds.length > 0 && (
-          <Text style={styles.dayHint}>Tap a feed to add ounces or notes</Text>
+          <Text style={styles.dayHint}>Tap a feed to edit its ounces or notes</Text>
         )}
 
-        {dayFeeds.map((feed) => (
-          <Pressable key={feed.id} style={styles.feedRow} onPress={() => openEditor(feed)}>
-            <View style={styles.feedMain}>
+        {dayFeeds.map((feed) => {
+          const ounces = describeOunces(feed.leftOunces, feed.rightOunces);
+          return (
+            <Pressable key={feed.id} style={styles.feedRow} onPress={() => openEditor(feed)}>
               <Text style={styles.feedTime}>{formatClock(feed.startTime)}</Text>
-              <Text style={styles.feedSide}>{sideLabel(feed.side)}</Text>
-              <Text style={styles.feedDuration}>
-                {formatDuration(feed.duration)}
-                {feed.ounces !== undefined ? ` · ${feed.ounces} oz` : ''}
-              </Text>
+              <View style={styles.feedBody}>
+                <Text style={styles.feedMain}>
+                  {describeDurations(feed.leftDuration, feed.rightDuration)}
+                </Text>
+                {ounces !== '' && <Text style={styles.feedDetail}>{ounces}</Text>}
+                {feed.notes ? <Text style={styles.feedDetail}>{feed.notes}</Text> : null}
+              </View>
               <Pressable onPress={() => confirmDelete(feed)} hitSlop={12}>
                 <Text style={styles.feedDelete}>✕</Text>
               </Pressable>
-            </View>
-            {feed.notes ? <Text style={styles.feedNotes}>{feed.notes}</Text> : null}
-          </Pressable>
-        ))}
+            </Pressable>
+          );
+        })}
       </ScrollView>
 
       <Modal
@@ -334,34 +500,23 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
           <View style={styles.modalCard}>
             {editing && (
               <Text style={styles.modalTitle}>
-                {formatClock(editing.startTime)} · {sideLabel(editing.side)} ·{' '}
-                {formatDuration(editing.duration)}
+                {formatClock(editing.startTime)} ·{' '}
+                {describeDurations(editing.leftDuration, editing.rightDuration)}
               </Text>
             )}
 
-            <Text style={styles.inputLabel}>Ounces</Text>
-            <TextInput
-              style={styles.input}
-              value={ouncesText}
-              onChangeText={setOuncesText}
-              keyboardType="decimal-pad"
-              placeholder="e.g. 2.5"
-              placeholderTextColor="#7a7896"
-            />
-
-            <Text style={styles.inputLabel}>Notes</Text>
-            <TextInput
-              style={[styles.input, styles.inputNotes]}
-              value={notesText}
-              onChangeText={setNotesText}
-              multiline
-              placeholder="Anything worth remembering"
-              placeholderTextColor="#7a7896"
+            <DetailsFields
+              leftOunces={editLeft}
+              rightOunces={editRight}
+              notes={editNotes}
+              onChangeLeft={setEditLeft}
+              onChangeRight={setEditRight}
+              onChangeNotes={setEditNotes}
             />
 
             <View style={styles.modalButtons}>
               <Pressable onPress={() => setEditing(null)} style={styles.modalButton}>
-                <Text style={styles.modalCancel}>Cancel</Text>
+                <Text style={styles.linkText}>Cancel</Text>
               </Pressable>
               <Pressable onPress={saveEdit} style={[styles.modalButton, styles.modalSave]}>
                 <Text style={styles.modalSaveLabel}>Save</Text>
@@ -374,20 +529,73 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   );
 }
 
+// The ounces and notes fields, used on the summary screen and in the History edit box
+type DetailsFieldsProps = {
+  leftOunces: string;
+  rightOunces: string;
+  notes: string;
+  onChangeLeft: (text: string) => void;
+  onChangeRight: (text: string) => void;
+  onChangeNotes: (text: string) => void;
+};
+
+function DetailsFields(props: DetailsFieldsProps) {
+  return (
+    <>
+      <View style={styles.ouncesRow}>
+        <View style={styles.ouncesField}>
+          <Text style={styles.inputLabel}>Left ounces</Text>
+          <TextInput
+            style={styles.input}
+            value={props.leftOunces}
+            onChangeText={props.onChangeLeft}
+            keyboardType="decimal-pad"
+            placeholder="e.g. 2.5"
+            placeholderTextColor="#8f8cab"
+          />
+        </View>
+        <View style={styles.ouncesField}>
+          <Text style={styles.inputLabel}>Right ounces</Text>
+          <TextInput
+            style={styles.input}
+            value={props.rightOunces}
+            onChangeText={props.onChangeRight}
+            keyboardType="decimal-pad"
+            placeholder="e.g. 2.5"
+            placeholderTextColor="#8f8cab"
+          />
+        </View>
+      </View>
+
+      <Text style={styles.inputLabel}>Notes</Text>
+      <TextInput
+        style={[styles.input, styles.inputNotes]}
+        value={props.notes}
+        onChangeText={props.onChangeNotes}
+        multiline
+        placeholder="Anything worth remembering"
+        placeholderTextColor="#8f8cab"
+      />
+    </>
+  );
+}
+
 type SideButtonProps = {
   label: string;
+  time: string;
   active: boolean;
   onPress: () => void;
 };
 
-function SideButton({ label, active, onPress }: SideButtonProps) {
+function SideButton({ label, time, active, onPress }: SideButtonProps) {
   return (
     <Pressable
       onPress={onPress}
       style={[styles.button, active && styles.buttonActive]}
     >
       <Text style={styles.buttonLabel}>{label}</Text>
-      <Text style={styles.buttonHint}>{active ? 'Tap to stop' : 'Tap to start'}</Text>
+      <Text style={styles.buttonTime}>{time}</Text>
+      <Text style={styles.buttonHint}>{active ? 'Tap to pause' : 'Tap to start'}</Text>
     </Pressable>
   );
 }
@@ -415,8 +623,8 @@ const styles = StyleSheet.create({
     flex: 1,
   },
 
-  // Timer screen
-  timerScreen: {
+  // Feed screen: start and timer
+  centered: {
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
@@ -426,12 +634,26 @@ const styles = StyleSheet.create({
     fontSize: 20,
     marginBottom: 12,
   },
+  startButton: {
+    width: 200,
+    height: 200,
+    borderRadius: 100,
+    backgroundColor: '#e07a9b',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 16,
+  },
+  startLabel: {
+    color: '#ffffff',
+    fontSize: 28,
+    fontWeight: '600',
+  },
   timer: {
     color: '#ffffff',
     fontSize: 80,
     fontWeight: '200',
     fontVariant: ['tabular-nums'],
-    marginBottom: 48,
+    marginBottom: 40,
   },
   buttonRow: {
     flexDirection: 'row',
@@ -453,10 +675,98 @@ const styles = StyleSheet.create({
     fontSize: 26,
     fontWeight: '600',
   },
+  buttonTime: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontVariant: ['tabular-nums'],
+    marginTop: 2,
+  },
   buttonHint: {
     color: '#e4e2f2',
     fontSize: 13,
     marginTop: 4,
+  },
+  finishButton: {
+    marginTop: 40,
+    paddingVertical: 14,
+    paddingHorizontal: 36,
+    borderRadius: 28,
+    borderWidth: 1,
+    borderColor: '#e07a9b',
+  },
+  finishLabel: {
+    color: '#e07a9b',
+    fontSize: 18,
+    fontWeight: '600',
+  },
+
+  // Feed screen: summary
+  review: {
+    paddingHorizontal: 24,
+    paddingTop: 64,
+    paddingBottom: 24,
+  },
+  reviewTitle: {
+    color: '#ffffff',
+    fontSize: 26,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  reviewLine: {
+    color: '#b8b5d1',
+    fontSize: 16,
+    marginTop: 2,
+  },
+  primaryButton: {
+    backgroundColor: '#e07a9b',
+    borderRadius: 12,
+    paddingVertical: 16,
+    alignItems: 'center',
+    marginTop: 24,
+  },
+  primaryLabel: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontWeight: '600',
+  },
+  reviewLinks: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 20,
+  },
+  linkText: {
+    color: '#b8b5d1',
+    fontSize: 16,
+  },
+  linkDanger: {
+    color: '#e07a9b',
+    fontSize: 16,
+  },
+
+  // Ounces and notes fields
+  ouncesRow: {
+    flexDirection: 'row',
+    gap: 12,
+  },
+  ouncesField: {
+    flex: 1,
+  },
+  inputLabel: {
+    color: '#b8b5d1',
+    fontSize: 14,
+    marginTop: 16,
+    marginBottom: 6,
+  },
+  input: {
+    backgroundColor: '#3a3857',
+    color: '#ffffff',
+    fontSize: 16,
+    borderRadius: 10,
+    padding: 12,
+  },
+  inputNotes: {
+    height: 90,
+    textAlignVertical: 'top',
   },
 
   // History screen
@@ -528,47 +838,43 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   dayHint: {
-    color: '#7a7896',
+    color: '#8f8cab',
     fontSize: 13,
     marginTop: 4,
     marginBottom: 8,
   },
   feedRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#2b2a44',
-  },
-  feedMain: {
-    flexDirection: 'row',
-    alignItems: 'center',
   },
   feedTime: {
     color: '#ffffff',
     fontSize: 16,
     width: 90,
   },
-  feedSide: {
+  feedBody: {
+    flex: 1,
+    marginRight: 12,
+  },
+  feedMain: {
     color: '#ffffff',
     fontSize: 16,
-    flex: 1,
   },
-  feedDuration: {
+  feedDetail: {
     color: '#b8b5d1',
-    fontSize: 16,
-    marginRight: 16,
+    fontSize: 14,
+    marginTop: 4,
   },
   feedDelete: {
     color: '#e07a9b',
     fontSize: 18,
     paddingHorizontal: 4,
   },
-  feedNotes: {
-    color: '#b8b5d1',
-    fontSize: 14,
-    marginTop: 6,
-  },
 
-  // Edit box
+  // History edit box
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.6)',
@@ -584,28 +890,11 @@ const styles = StyleSheet.create({
     color: '#ffffff',
     fontSize: 18,
     fontWeight: '600',
-    marginBottom: 8,
-  },
-  inputLabel: {
-    color: '#b8b5d1',
-    fontSize: 14,
-    marginTop: 12,
-    marginBottom: 6,
-  },
-  input: {
-    backgroundColor: '#1c1b2e',
-    color: '#ffffff',
-    fontSize: 16,
-    borderRadius: 10,
-    padding: 12,
-  },
-  inputNotes: {
-    height: 90,
-    textAlignVertical: 'top',
   },
   modalButtons: {
     flexDirection: 'row',
     justifyContent: 'flex-end',
+    alignItems: 'center',
     gap: 12,
     marginTop: 20,
   },
@@ -613,10 +902,6 @@ const styles = StyleSheet.create({
     paddingVertical: 10,
     paddingHorizontal: 18,
     borderRadius: 10,
-  },
-  modalCancel: {
-    color: '#b8b5d1',
-    fontSize: 16,
   },
   modalSave: {
     backgroundColor: '#e07a9b',
