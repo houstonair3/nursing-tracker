@@ -11,6 +11,7 @@ export type Feed = {
   rightOunces?: number;
   notes?: string;
   modeDurations?: Record<string, number>; // time in each pump mode, in milliseconds
+  lastSide?: Side; // the side the feed ended on
 };
 
 // The pump modes offered on the timer screen. Add or rename modes here.
@@ -127,4 +128,35 @@ const SHORT_MONTHS = [
 export function formatDate(timestamp: number) {
   const date = new Date(timestamp);
   return `${SHORT_DAYS[date.getDay()]}, ${SHORT_MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
+
+// Turns milliseconds into "just now", "45 min ago", "2h 15m ago" or "1d 3h ago"
+export function formatAgo(ms: number) {
+  const minutes = Math.floor(Math.max(0, ms) / 60000);
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ${minutes % 60}m ago`;
+  return `${Math.floor(hours / 24)}d ${hours % 24}h ago`;
+}
+
+// The side a feed ended on. Older feeds didn't record it, so if only one side
+// was used, that's the answer. Otherwise it's unknown.
+export function endSide(feed: Feed): Side | undefined {
+  if (feed.lastSide) return feed.lastSide;
+  if (feed.leftDuration > 0 && feed.rightDuration === 0) return 'left';
+  if (feed.rightDuration > 0 && feed.leftDuration === 0) return 'right';
+  return undefined;
+}
+
+// Totals for one day: number of feeds, time and ounces
+export function summarizeDay(feeds: Feed[], date: Date) {
+  const key = dayKey(date);
+  const dayFeeds = feeds.filter((feed) => dayKey(new Date(feed.startTime)) === key);
+  const totalMs = dayFeeds.reduce((sum, feed) => sum + feedTotal(feed), 0);
+  const ounces = dayFeeds.reduce(
+    (sum, feed) => sum + (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0),
+    0
+  );
+  return { count: dayFeeds.length, totalMs, ounces: Math.round(ounces * 100) / 100 };
 }

@@ -12,6 +12,8 @@ import {
   PUMP_MODES,
   describeDurations,
   describeModes,
+  endSide,
+  formatAgo,
   formatClock,
   formatDate,
   formatDuration,
@@ -19,6 +21,7 @@ import {
   migrateFeed,
   parseOunces,
   pickMessage,
+  summarizeDay,
 } from './helpers';
 
 type Tab = 'feed' | 'history';
@@ -41,6 +44,7 @@ type CurrentFeed = {
   leftOunces: string; // what is typed on the summary screen
   rightOunces: string;
   notes: string;
+  lastSide: Side | null; // the last single side that was timed
 };
 
 const EMPTY_FEED: CurrentFeed = {
@@ -56,6 +60,7 @@ const EMPTY_FEED: CurrentFeed = {
   leftOunces: '',
   rightOunces: '',
   notes: '',
+  lastSide: null,
 };
 
 const STORAGE_KEY = 'feeds';
@@ -95,10 +100,11 @@ export default function App() {
     else AsyncStorage.setItem(CURRENT_KEY, JSON.stringify(current));
   }, [loaded, current]);
 
-  // While a timer is running, refresh the clock every second
+  // Keep the clock fresh: every second while a timer runs, otherwise every
+  // 30 seconds so "2h 15m ago" on the start screen stays up to date
   useEffect(() => {
-    if (current.active === null) return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    const delay = current.active === null ? 30000 : 1000;
+    const interval = setInterval(() => setNow(Date.now()), delay);
     return () => clearInterval(interval);
   }, [current.active]);
 
@@ -141,6 +147,8 @@ export default function App() {
       ...countRunningTime(at),
       active: pausing ? null : pressed,
       segmentStart: pausing ? null : at,
+      // Remember the last single side used, for the "Start on" hint next time
+      lastSide: pausing ? current.lastSide : pressed === 'both' ? null : pressed,
     });
     setNow(at);
   }
@@ -183,6 +191,7 @@ export default function App() {
       rightOunces: parseOunces(current.rightOunces),
       notes: current.notes.trim() || undefined,
       modeDurations: Object.keys(current.modeMs).length > 0 ? current.modeMs : undefined,
+      lastSide: current.lastSide ?? undefined,
     };
     saveFeeds([...feeds, feed]);
     resetFeed();
@@ -230,6 +239,10 @@ export default function App() {
   const lastFeedText = lastFeed
     ? `${formatDate(lastFeed.startTime)} at ${formatClock(lastFeed.startTime)}`
     : 'No feeds yet';
+  // The side to start on next: the one the last feed ended on
+  const startSide = lastFeed ? endSide(lastFeed) : undefined;
+  // Today's totals
+  const today = summarizeDay(feeds, new Date(now));
   const isTip = message.startsWith('Tip: ');
   const modeSummary = describeModes(current.modeMs);
 
@@ -243,6 +256,26 @@ export default function App() {
             <View style={styles.lastFeed}>
               <Text style={styles.lastFeedLabel}>Last feeding:</Text>
               <Text style={styles.lastFeedTime}>{lastFeedText}</Text>
+              {lastFeed && (
+                <Text style={styles.lastFeedAgo}>{formatAgo(now - lastFeed.startTime)}</Text>
+              )}
+              {startSide && (
+                <View style={styles.startSide}>
+                  <Ionicons name="swap-horizontal" size={16} color={colors.moon} />
+                  <Text style={styles.startSideText}>
+                    Start on the {startSide} side (last feed ended there)
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <View style={styles.todayRow}>
+              <Stat label="Feeds today" value={String(today.count)} />
+              <Stat
+                label="Time today"
+                value={today.count > 0 ? formatDuration(today.totalMs) : '–'}
+              />
+              <Stat label="Ounces today" value={today.ounces > 0 ? `${today.ounces}` : '–'} />
             </View>
 
             <View style={styles.messageCard}>
@@ -387,6 +420,16 @@ export default function App() {
   );
 }
 
+// One small box in the "today" row on the start screen
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.stat}>
+      <Text style={styles.statValue}>{value}</Text>
+      <Text style={styles.statLabel}>{label}</Text>
+    </View>
+  );
+}
+
 type SideButtonProps = {
   label: string;
   time: string;
@@ -413,6 +456,19 @@ const styles = StyleSheet.create({
   lastFeed: { alignItems: 'center', marginBottom: 24 },
   lastFeedLabel: { color: colors.textSoft, fontSize: 15 },
   lastFeedTime: { color: colors.text, fontSize: 22, fontWeight: '600', marginTop: 4 },
+  lastFeedAgo: { color: colors.textSoft, fontSize: 15, marginTop: 2 },
+  startSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 },
+  startSideText: { color: colors.moon, fontSize: 14 },
+  todayRow: { flexDirection: 'row', gap: 10, marginHorizontal: 28, marginBottom: 16 },
+  stat: {
+    flex: 1,
+    backgroundColor: colors.card,
+    borderRadius: 14,
+    paddingVertical: 12,
+    alignItems: 'center',
+  },
+  statValue: { color: colors.text, fontSize: 18, fontWeight: '600' },
+  statLabel: { color: colors.textFaint, fontSize: 12, marginTop: 2 },
   messageCard: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -421,13 +477,13 @@ const styles = StyleSheet.create({
     borderRadius: 16,
     padding: 16,
     marginHorizontal: 28,
-    marginBottom: 32,
+    marginBottom: 24,
   },
   message: { flex: 1, color: colors.text, fontSize: 16, lineHeight: 23 },
   startButton: {
-    width: 180,
-    height: 180,
-    borderRadius: 90,
+    width: 160,
+    height: 160,
+    borderRadius: 80,
     backgroundColor: colors.accent,
     alignItems: 'center',
     justifyContent: 'center',
