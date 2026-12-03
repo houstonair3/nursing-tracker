@@ -1,4 +1,8 @@
 export type Side = 'left' | 'right';
+// A timed session is either nursing or pumping
+export type FeedKind = 'nursing' | 'pump';
+export type MilkType = 'breast' | 'formula' | 'mixed';
+export type DiaperType = 'wet' | 'dirty' | 'both';
 
 // One saved feed, which can include both sides
 export type Feed = {
@@ -12,7 +16,55 @@ export type Feed = {
   notes?: string;
   modeDurations?: Record<string, number>; // time in each pump mode, in milliseconds
   lastSide?: Side; // the side the feed ended on
+  kind?: FeedKind; // older feeds have no kind, which means nursing
 };
+
+// One bottle feed
+export type Bottle = {
+  id: string;
+  time: number; // when it was logged (a timestamp in milliseconds)
+  ounces: number;
+  milk: MilkType;
+  notes?: string;
+};
+
+// One diaper change
+export type Diaper = {
+  id: string;
+  time: number;
+  type: DiaperType;
+  notes?: string;
+};
+
+export const MILK_LABELS: Record<MilkType, string> = {
+  breast: 'Breast milk',
+  formula: 'Formula',
+  mixed: 'Mixed',
+};
+
+export const DIAPER_LABELS: Record<DiaperType, string> = {
+  wet: 'Wet',
+  dirty: 'Dirty',
+  both: 'Wet + dirty',
+};
+
+export function isPump(feed: Feed) {
+  return feed.kind === 'pump';
+}
+
+// A new id for a bottle or diaper
+export function newId() {
+  return `${Date.now()}-${Math.floor(Math.random() * 1000)}`;
+}
+
+// The item with the latest time, or null if the list is empty
+export function latestBy<T>(items: T[], timeOf: (item: T) => number): T | null {
+  let latest: T | null = null;
+  for (const item of items) {
+    if (latest === null || timeOf(item) > timeOf(latest)) latest = item;
+  }
+  return latest;
+}
 
 // The pump modes offered on the timer screen. Add or rename modes here.
 export const PUMP_MODES = ['Letdown', 'Expression'];
@@ -120,8 +172,18 @@ export function migrateFeed(old: any): Feed {
 
 const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const SHORT_MONTHS = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
 ];
 
 // Turns a timestamp into "Thu, Dec 3"
@@ -149,14 +211,33 @@ export function endSide(feed: Feed): Side | undefined {
   return undefined;
 }
 
-// Totals for one day: number of feeds, time and ounces
-export function summarizeDay(feeds: Feed[], date: Date) {
+// Rounds to 2 decimal places, so 0.1 + 0.2 shows as 0.3
+function round(amount: number) {
+  return Math.round(amount * 100) / 100;
+}
+
+// Totals for one day. Feeds are nursing feeds plus bottles. Pumping is counted
+// separately, because pumped milk isn't milk the baby drank.
+export function summarizeDay(feeds: Feed[], bottles: Bottle[], diapers: Diaper[], date: Date) {
   const key = dayKey(date);
-  const dayFeeds = feeds.filter((feed) => dayKey(new Date(feed.startTime)) === key);
-  const totalMs = dayFeeds.reduce((sum, feed) => sum + feedTotal(feed), 0);
-  const ounces = dayFeeds.reduce(
-    (sum, feed) => sum + (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0),
-    0
-  );
-  return { count: dayFeeds.length, totalMs, ounces: Math.round(ounces * 100) / 100 };
+  const onDay = (time: number) => dayKey(new Date(time)) === key;
+
+  const nursing = feeds.filter((feed) => !isPump(feed) && onDay(feed.startTime));
+  const pumping = feeds.filter((feed) => isPump(feed) && onDay(feed.startTime));
+  const dayBottles = bottles.filter((bottle) => onDay(bottle.time));
+  const dayDiapers = diapers.filter((diaper) => onDay(diaper.time));
+
+  const sideOunces = (feed: Feed) => (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0);
+
+  return {
+    feedCount: nursing.length + dayBottles.length,
+    nursingMs: nursing.reduce((sum, feed) => sum + feedTotal(feed), 0),
+    fedOunces: round(
+      nursing.reduce((sum, feed) => sum + sideOunces(feed), 0) +
+        dayBottles.reduce((sum, bottle) => sum + bottle.ounces, 0),
+    ),
+    pumpCount: pumping.length,
+    pumpedOunces: round(pumping.reduce((sum, feed) => sum + sideOunces(feed), 0)),
+    diaperCount: dayDiapers.length,
+  };
 }

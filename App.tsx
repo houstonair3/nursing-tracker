@@ -6,8 +6,12 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import History from './History';
 import DetailsFields from './DetailsFields';
+import { BottleModal, DiaperModal } from './LogModals';
 import {
+  type Bottle,
+  type Diaper,
   type Feed,
+  type FeedKind,
   type Side,
   PUMP_MODES,
   describeDurations,
@@ -18,6 +22,8 @@ import {
   formatDate,
   formatDuration,
   formatTime,
+  isPump,
+  latestBy,
   migrateFeed,
   parseOunces,
   pickMessage,
@@ -33,6 +39,7 @@ type Active = Side | 'both' | null;
 // The feed being recorded right now
 type CurrentFeed = {
   stage: Stage;
+  kind: FeedKind; // nursing or pumping
   feedStart: number | null; // when the feed started
   leftMs: number; // time counted so far for each side, in milliseconds
   rightMs: number;
@@ -49,6 +56,7 @@ type CurrentFeed = {
 
 const EMPTY_FEED: CurrentFeed = {
   stage: 'idle',
+  kind: 'nursing',
   feedStart: null,
   leftMs: 0,
   rightMs: 0,
@@ -65,12 +73,18 @@ const EMPTY_FEED: CurrentFeed = {
 
 const STORAGE_KEY = 'feeds';
 const CURRENT_KEY = 'currentFeed';
+const BOTTLES_KEY = 'bottles';
+const DIAPERS_KEY = 'diapers';
 
 export default function App() {
   // Becomes true once the saved data has been read from the phone
   const [loaded, setLoaded] = useState(false);
   const [tab, setTab] = useState<Tab>('feed');
   const [feeds, setFeeds] = useState<Feed[]>([]);
+  const [bottles, setBottles] = useState<Bottle[]>([]);
+  const [diapers, setDiapers] = useState<Diaper[]>([]);
+  // Which quick-log box is open on the start screen
+  const [logOpen, setLogOpen] = useState<'bottle' | 'diaper' | null>(null);
   // The quote or tip on the start screen
   const [message, setMessage] = useState(pickMessage);
   const [current, setCurrent] = useState<CurrentFeed>(EMPTY_FEED);
@@ -82,6 +96,10 @@ export default function App() {
     async function load() {
       const savedFeeds = await AsyncStorage.getItem(STORAGE_KEY);
       if (savedFeeds) setFeeds(JSON.parse(savedFeeds).map(migrateFeed));
+      const savedBottles = await AsyncStorage.getItem(BOTTLES_KEY);
+      if (savedBottles) setBottles(JSON.parse(savedBottles));
+      const savedDiapers = await AsyncStorage.getItem(DIAPERS_KEY);
+      if (savedDiapers) setDiapers(JSON.parse(savedDiapers));
 
       const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
       if (savedCurrent) {
@@ -114,6 +132,35 @@ export default function App() {
     AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   }
 
+  function saveBottles(next: Bottle[]) {
+    setBottles(next);
+    AsyncStorage.setItem(BOTTLES_KEY, JSON.stringify(next));
+  }
+
+  function saveDiapers(next: Diaper[]) {
+    setDiapers(next);
+    AsyncStorage.setItem(DIAPERS_KEY, JSON.stringify(next));
+  }
+
+  // Adds a bottle, or replaces it if one with the same id already exists
+  function upsertBottle(bottle: Bottle) {
+    const exists = bottles.some((item) => item.id === bottle.id);
+    saveBottles(
+      exists
+        ? bottles.map((item) => (item.id === bottle.id ? bottle : item))
+        : [...bottles, bottle],
+    );
+  }
+
+  function upsertDiaper(diaper: Diaper) {
+    const exists = diapers.some((item) => item.id === diaper.id);
+    saveDiapers(
+      exists
+        ? diapers.map((item) => (item.id === diaper.id ? diaper : item))
+        : [...diapers, diaper],
+    );
+  }
+
   // Changes some details of the feed in progress
   function update(changes: Partial<CurrentFeed>) {
     setCurrent({ ...current, ...changes });
@@ -134,8 +181,8 @@ export default function App() {
     };
   }
 
-  function startFeed() {
-    update({ stage: 'feeding', feedStart: Date.now() });
+  function startFeed(kind: FeedKind) {
+    update({ stage: 'feeding', kind, feedStart: Date.now() });
   }
 
   // Left, Right or Both was tapped
@@ -192,6 +239,7 @@ export default function App() {
       notes: current.notes.trim() || undefined,
       modeDurations: Object.keys(current.modeMs).length > 0 ? current.modeMs : undefined,
       lastSide: current.lastSide ?? undefined,
+      kind: current.kind,
     };
     saveFeeds([...feeds, feed]);
     resetFeed();
@@ -219,30 +267,36 @@ export default function App() {
   // Times to show, including the stretch that is still running
   const { active, stage } = current;
   const running =
-    active !== null && current.segmentStart !== null
-      ? Math.max(0, now - current.segmentStart)
-      : 0;
+    active !== null && current.segmentStart !== null ? Math.max(0, now - current.segmentStart) : 0;
   const leftShown = current.leftMs + (active === 'left' || active === 'both' ? running : 0);
   const rightShown = current.rightMs + (active === 'right' || active === 'both' ? running : 0);
   const totalShown = current.totalMs + running;
 
   // The line above the timer
+  const pumping = current.kind === 'pump';
+  const verb = pumping ? 'Pumping' : 'Feeding';
   let status = 'Tap a side to start';
-  if (active === 'both') status = 'Feeding on both sides';
-  else if (active) status = `Feeding on the ${active} side`;
+  if (active === 'both') status = `${verb} on both sides`;
+  else if (active) status = `${verb} on the ${active} side`;
   else if (current.totalMs > 0) status = 'Paused';
-  // The most recent saved feed, or null if there are none yet
-  const lastFeed = feeds.reduce<Feed | null>(
-    (latest, feed) => (latest === null || feed.startTime > latest.startTime ? feed : latest),
-    null
+  // The most recent nursing feed and bottle. The latest of the two is the last feeding.
+  const lastNursing = latestBy(
+    feeds.filter((feed) => !isPump(feed)),
+    (feed) => feed.startTime,
   );
-  const lastFeedText = lastFeed
-    ? `${formatDate(lastFeed.startTime)} at ${formatClock(lastFeed.startTime)}`
-    : 'No feeds yet';
-  // The side to start on next: the one the last feed ended on
-  const startSide = lastFeed ? endSide(lastFeed) : undefined;
+  const lastBottle = latestBy(bottles, (bottle) => bottle.time);
+  const nursingTime = lastNursing?.startTime ?? 0;
+  const bottleTime = lastBottle?.time ?? 0;
+  const lastFeedTime = Math.max(nursingTime, bottleTime);
+  const lastWasBottle = lastBottle !== null && bottleTime > nursingTime;
+  const lastFeedText =
+    lastFeedTime > 0
+      ? `${formatDate(lastFeedTime)} at ${formatClock(lastFeedTime)}${lastWasBottle ? ' (bottle)' : ''}`
+      : 'No feeds yet';
+  // The side to start on next: the one the last nursing feed ended on
+  const startSide = lastNursing ? endSide(lastNursing) : undefined;
   // Today's totals
-  const today = summarizeDay(feeds, new Date(now));
+  const today = summarizeDay(feeds, bottles, diapers, new Date(now));
   const isTip = message.startsWith('Tip: ');
   const modeSummary = describeModes(current.modeMs);
 
@@ -256,8 +310,8 @@ export default function App() {
             <View style={styles.lastFeed}>
               <Text style={styles.lastFeedLabel}>Last feeding:</Text>
               <Text style={styles.lastFeedTime}>{lastFeedText}</Text>
-              {lastFeed && (
-                <Text style={styles.lastFeedAgo}>{formatAgo(now - lastFeed.startTime)}</Text>
+              {lastFeedTime > 0 && (
+                <Text style={styles.lastFeedAgo}>{formatAgo(now - lastFeedTime)}</Text>
               )}
               {startSide && (
                 <View style={styles.startSide}>
@@ -270,12 +324,12 @@ export default function App() {
             </View>
 
             <View style={styles.todayRow}>
-              <Stat label="Feeds today" value={String(today.count)} />
+              <Stat label="Feeds today" value={String(today.feedCount)} />
               <Stat
-                label="Time today"
-                value={today.count > 0 ? formatDuration(today.totalMs) : '–'}
+                label="Nursing today"
+                value={today.nursingMs > 0 ? formatDuration(today.nursingMs) : '–'}
               />
-              <Stat label="Ounces today" value={today.ounces > 0 ? `${today.ounces}` : '–'} />
+              <Stat label="Ounces fed" value={today.fedOunces > 0 ? `${today.fedOunces}` : '–'} />
             </View>
 
             <View style={styles.messageCard}>
@@ -287,10 +341,46 @@ export default function App() {
               <Text style={styles.message}>{isTip ? message.slice(5) : message}</Text>
             </View>
 
-            <Pressable onPress={startFeed} style={styles.startButton}>
-              <MaterialCommunityIcons name="baby-bottle-outline" size={40} color={colors.text} />
-              <Text style={styles.startLabel}>Start feed</Text>
-            </Pressable>
+            <View style={styles.actionGrid}>
+              <View style={styles.actionRow}>
+                <ActionTile
+                  label="Nurse"
+                  icon={
+                    <MaterialCommunityIcons name="mother-nurse" size={30} color={colors.moon} />
+                  }
+                  onPress={() => startFeed('nursing')}
+                />
+                <ActionTile
+                  label="Pump"
+                  icon={<Ionicons name="water-outline" size={30} color={colors.moon} />}
+                  onPress={() => startFeed('pump')}
+                />
+              </View>
+              <View style={styles.actionRow}>
+                <ActionTile
+                  label="Bottle"
+                  icon={
+                    <MaterialCommunityIcons
+                      name="baby-bottle-outline"
+                      size={30}
+                      color={colors.moon}
+                    />
+                  }
+                  onPress={() => setLogOpen('bottle')}
+                />
+                <ActionTile
+                  label="Diaper"
+                  icon={
+                    <MaterialCommunityIcons
+                      name="human-baby-changing-table"
+                      size={30}
+                      color={colors.moon}
+                    />
+                  }
+                  onPress={() => setLogOpen('diaper')}
+                />
+              </View>
+            </View>
           </View>
         )}
 
@@ -314,36 +404,40 @@ export default function App() {
               />
             </View>
 
-            <Pressable
-              onPress={() => handleTimerPress('both')}
-              style={[styles.chip, styles.bothChip, active === 'both' && styles.chipActive]}
-            >
-              <Text style={styles.chipLabel}>
-                {active === 'both' ? 'Both sides · tap to pause' : 'Both sides at once'}
-              </Text>
-            </Pressable>
+            {pumping && (
+              <Pressable
+                onPress={() => handleTimerPress('both')}
+                style={[styles.chip, styles.bothChip, active === 'both' && styles.chipActive]}
+              >
+                <Text style={styles.chipLabel}>
+                  {active === 'both' ? 'Both sides · tap to pause' : 'Both sides at once'}
+                </Text>
+              </Pressable>
+            )}
 
-            <Text style={styles.modeTitle}>Pump mode (optional)</Text>
-            <View style={styles.modeRow}>
-              {PUMP_MODES.map((name) => {
-                const time = (current.modeMs[name] ?? 0) + (current.mode === name ? running : 0);
-                return (
-                  <Pressable
-                    key={name}
-                    onPress={() => handleModePress(name)}
-                    style={[styles.chip, current.mode === name && styles.chipActive]}
-                  >
-                    <Text style={styles.chipLabel}>
-                      {name} · {formatTime(time)}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            {pumping && <Text style={styles.modeTitle}>Pump mode (optional)</Text>}
+            {pumping && (
+              <View style={styles.modeRow}>
+                {PUMP_MODES.map((name) => {
+                  const time = (current.modeMs[name] ?? 0) + (current.mode === name ? running : 0);
+                  return (
+                    <Pressable
+                      key={name}
+                      onPress={() => handleModePress(name)}
+                      style={[styles.chip, current.mode === name && styles.chipActive]}
+                    >
+                      <Text style={styles.chipLabel}>
+                        {name} · {formatTime(time)}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            )}
 
             <Pressable onPress={finishFeed} style={styles.finishButton}>
               <Ionicons name="checkmark" size={20} color={colors.accent} />
-              <Text style={styles.finishLabel}>Finish feed</Text>
+              <Text style={styles.finishLabel}>{pumping ? 'Finish pumping' : 'Finish feed'}</Text>
             </Pressable>
           </View>
         )}
@@ -355,7 +449,7 @@ export default function App() {
             keyboardDismissMode="on-drag"
             automaticallyAdjustKeyboardInsets
           >
-            <Text style={styles.reviewTitle}>Feed summary</Text>
+            <Text style={styles.reviewTitle}>{pumping ? 'Pumping summary' : 'Feed summary'}</Text>
             <View style={styles.reviewCard}>
               <Text style={styles.reviewMain}>
                 Started at {formatClock(current.feedStart ?? Date.now())} ·{' '}
@@ -377,7 +471,7 @@ export default function App() {
             />
 
             <Pressable onPress={saveCurrentFeed} style={styles.primaryButton}>
-              <Text style={styles.primaryLabel}>Save feed</Text>
+              <Text style={styles.primaryLabel}>{pumping ? 'Save pumping' : 'Save feed'}</Text>
             </Pressable>
 
             <View style={styles.reviewLinks}>
@@ -392,7 +486,17 @@ export default function App() {
         )}
 
         {tab === 'history' && (
-          <History feeds={feeds} onDelete={deleteFeed} onUpdate={updateFeed} />
+          <History
+            feeds={feeds}
+            bottles={bottles}
+            diapers={diapers}
+            onDeleteFeed={deleteFeed}
+            onUpdateFeed={updateFeed}
+            onSaveBottle={upsertBottle}
+            onDeleteBottle={(id) => saveBottles(bottles.filter((item) => item.id !== id))}
+            onSaveDiaper={upsertDiaper}
+            onDeleteDiaper={(id) => saveDiapers(diapers.filter((item) => item.id !== id))}
+          />
         )}
       </View>
 
@@ -411,12 +515,39 @@ export default function App() {
             size={24}
             color={tab === 'history' ? colors.accent : colors.textSoft}
           />
-          <Text style={[styles.tabLabel, tab === 'history' && styles.tabLabelActive]}>
-            History
-          </Text>
+          <Text style={[styles.tabLabel, tab === 'history' && styles.tabLabelActive]}>History</Text>
         </Pressable>
       </View>
+
+      <BottleModal
+        visible={logOpen === 'bottle'}
+        editing={null}
+        onSave={(bottle) => {
+          upsertBottle(bottle);
+          setLogOpen(null);
+        }}
+        onClose={() => setLogOpen(null)}
+      />
+      <DiaperModal
+        visible={logOpen === 'diaper'}
+        editing={null}
+        onSave={(diaper) => {
+          upsertDiaper(diaper);
+          setLogOpen(null);
+        }}
+        onClose={() => setLogOpen(null)}
+      />
     </View>
+  );
+}
+
+// One of the four Nurse / Pump / Bottle / Diaper buttons on the start screen
+function ActionTile(props: { label: string; icon: any; onPress: () => void }) {
+  return (
+    <Pressable onPress={props.onPress} style={styles.actionTile}>
+      {props.icon}
+      <Text style={styles.actionLabel}>{props.label}</Text>
+    </Pressable>
   );
 }
 
@@ -459,7 +590,13 @@ const styles = StyleSheet.create({
   lastFeedAgo: { color: colors.textSoft, fontSize: 15, marginTop: 2 },
   startSide: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 10 },
   startSideText: { color: colors.moon, fontSize: 14 },
-  todayRow: { flexDirection: 'row', gap: 10, marginHorizontal: 28, marginBottom: 16 },
+  todayRow: {
+    alignSelf: 'stretch',
+    flexDirection: 'row',
+    gap: 10,
+    marginHorizontal: 28,
+    marginBottom: 16,
+  },
   stat: {
     flex: 1,
     backgroundColor: colors.card,
@@ -478,18 +615,21 @@ const styles = StyleSheet.create({
     padding: 16,
     marginHorizontal: 28,
     marginBottom: 24,
+    alignSelf: 'stretch',
   },
   message: { flex: 1, color: colors.text, fontSize: 16, lineHeight: 23 },
-  startButton: {
-    width: 160,
-    height: 160,
-    borderRadius: 80,
-    backgroundColor: colors.accent,
+  actionGrid: { alignSelf: 'stretch', marginHorizontal: 28, gap: 12 },
+  actionRow: { flexDirection: 'row', gap: 12 },
+  actionTile: {
+    flex: 1,
+    height: 100,
+    backgroundColor: colors.surface,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  startLabel: { color: colors.text, fontSize: 24, fontWeight: '600' },
+  actionLabel: { color: colors.text, fontSize: 18, fontWeight: '600' },
 
   // Timer screen
   status: { color: colors.textSoft, fontSize: 18, marginBottom: 8 },

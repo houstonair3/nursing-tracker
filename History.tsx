@@ -1,10 +1,16 @@
 import { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
+import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import DetailsFields from './DetailsFields';
+import { BottleModal, DiaperModal } from './LogModals';
+import { buildReport } from './report';
 import {
+  type Bottle,
+  type Diaper,
   type Feed,
+  DIAPER_LABELS,
+  MILK_LABELS,
   dayKey,
   describeDurations,
   describeModes,
@@ -12,41 +18,72 @@ import {
   feedTotal,
   formatClock,
   formatDuration,
+  isPump,
   parseOunces,
+  summarizeDay,
 } from './helpers';
 
 const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
 ];
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEKDAYS_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
+// One line in the day list: a nursing or pumping session, a bottle, or a diaper
+type Entry =
+  | { type: 'feed'; time: number; feed: Feed }
+  | { type: 'bottle'; time: number; bottle: Bottle }
+  | { type: 'diaper'; time: number; diaper: Diaper };
+
 type HistoryProps = {
   feeds: Feed[];
-  onDelete: (id: string) => void;
-  onUpdate: (feed: Feed) => void;
+  bottles: Bottle[];
+  diapers: Diaper[];
+  onDeleteFeed: (id: string) => void;
+  onUpdateFeed: (feed: Feed) => void;
+  onSaveBottle: (bottle: Bottle) => void;
+  onDeleteBottle: (id: string) => void;
+  onSaveDiaper: (diaper: Diaper) => void;
+  onDeleteDiaper: (id: string) => void;
 };
 
-export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
+export default function History(props: HistoryProps) {
+  const { feeds, bottles, diapers } = props;
   const today = new Date();
   // The month being shown (stored as the first day of that month)
   const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
-  // The day whose feeds are listed below the calendar
+  // The day whose entries are listed below the calendar
   const [selected, setSelected] = useState(today);
   // The feed being edited (null means the edit box is closed)
   const [editing, setEditing] = useState<Feed | null>(null);
-  // What is typed in the edit box
+  const [editingBottle, setEditingBottle] = useState<Bottle | null>(null);
+  const [editingDiaper, setEditingDiaper] = useState<Diaper | null>(null);
+  // What is typed in the feed edit box
   const [editLeft, setEditLeft] = useState('');
   const [editRight, setEditRight] = useState('');
   const [editNotes, setEditNotes] = useState('');
 
-  // Count the feeds on each day
-  const counts: Record<string, number> = {};
-  for (const feed of feeds) {
-    const key = dayKey(new Date(feed.startTime));
+  // Count feeds (nursing + bottles) and diapers on each day. Pumping isn't counted as a feed.
+  const feedCounts: Record<string, number> = {};
+  const diaperCounts: Record<string, number> = {};
+  const addTo = (counts: Record<string, number>, time: number) => {
+    const key = dayKey(new Date(time));
     counts[key] = (counts[key] ?? 0) + 1;
-  }
+  };
+  for (const feed of feeds) if (!isPump(feed)) addTo(feedCounts, feed.startTime);
+  for (const bottle of bottles) addTo(feedCounts, bottle.time);
+  for (const diaper of diapers) addTo(diaperCounts, diaper.time);
 
   // Build the calendar grid: blank cells before the 1st, then one cell per day
   const year = month.getFullYear();
@@ -56,59 +93,137 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   for (let i = 0; i < month.getDay(); i++) cells.push(null);
   for (let day = 1; day <= daysInMonth; day++) cells.push(day);
 
-  // The feeds for the selected day, earliest first
+  // Everything logged on the selected day, earliest first
   const selectedKey = dayKey(selected);
-  const dayFeeds = feeds
-    .filter((feed) => dayKey(new Date(feed.startTime)) === selectedKey)
-    .sort((a, b) => a.startTime - b.startTime);
-  const totalMs = dayFeeds.reduce((sum, feed) => sum + feedTotal(feed), 0);
-  const totalOunces =
-    Math.round(
-      dayFeeds.reduce(
-        (sum, feed) => sum + (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0),
-        0
-      ) * 100
-    ) / 100;
+  const onSelectedDay = (time: number) => dayKey(new Date(time)) === selectedKey;
+  const entries: Entry[] = [
+    ...feeds
+      .filter((feed) => onSelectedDay(feed.startTime))
+      .map((feed): Entry => ({ type: 'feed', time: feed.startTime, feed })),
+    ...bottles
+      .filter((bottle) => onSelectedDay(bottle.time))
+      .map((bottle): Entry => ({ type: 'bottle', time: bottle.time, bottle })),
+    ...diapers
+      .filter((diaper) => onSelectedDay(diaper.time))
+      .map((diaper): Entry => ({ type: 'diaper', time: diaper.time, diaper })),
+  ].sort((a, b) => a.time - b.time);
 
-  // The line under the day title, like "6 feeds · 1h 42m total · 12.5 oz"
-  let summary = 'No feeds on this day';
-  if (dayFeeds.length > 0) {
-    summary = `${dayFeeds.length} ${dayFeeds.length === 1 ? 'feed' : 'feeds'} · ${formatDuration(totalMs)} total`;
-    if (totalOunces > 0) summary += ` · ${totalOunces} oz`;
+  // The line under the day title, like "6 feeds · 1h 42m nursing · 12 oz fed · 5 diapers"
+  const totals = summarizeDay(feeds, bottles, diapers, selected);
+  const parts: string[] = [];
+  if (totals.feedCount > 0) {
+    parts.push(`${totals.feedCount} ${totals.feedCount === 1 ? 'feed' : 'feeds'}`);
+  }
+  if (totals.nursingMs > 0) parts.push(`${formatDuration(totals.nursingMs)} nursing`);
+  if (totals.fedOunces > 0) parts.push(`${totals.fedOunces} oz fed`);
+  if (totals.pumpCount > 0) {
+    parts.push(
+      totals.pumpedOunces > 0
+        ? `${totals.pumpedOunces} oz pumped`
+        : `${totals.pumpCount} ${totals.pumpCount === 1 ? 'pumping' : 'pumpings'}`,
+    );
+  }
+  if (totals.diaperCount > 0) {
+    parts.push(`${totals.diaperCount} ${totals.diaperCount === 1 ? 'diaper' : 'diapers'}`);
+  }
+  const summary = parts.length > 0 ? parts.join(' · ') : 'Nothing logged on this day';
+
+  // Opens the phone's share sheet with a text summary of the last few days
+  function shareReport(days: number) {
+    const message = buildReport(feeds, bottles, diapers, days);
+    Share.share({ message }).catch(() => {});
+  }
+
+  function chooseReport() {
+    Alert.alert('Share a summary', 'Which period should it cover?', [
+      { text: 'Last 7 days', onPress: () => shareReport(7) },
+      { text: 'Last 14 days', onPress: () => shareReport(14) },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
   }
 
   function changeMonth(step: number) {
     setMonth(new Date(year, monthIndex + step, 1));
   }
 
-  function confirmDelete(feed: Feed) {
-    Alert.alert(
-      'Delete this feed?',
-      `${formatClock(feed.startTime)}, ${describeDurations(feed.leftDuration, feed.rightDuration)}`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Delete', style: 'destructive', onPress: () => onDelete(feed.id) },
-      ]
-    );
+  function confirmDelete(title: string, detail: string, onDelete: () => void) {
+    Alert.alert(title, detail, [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Delete', style: 'destructive', onPress: onDelete },
+    ]);
   }
 
-  // Opens the edit box, filled in with what the feed already has
-  function openEditor(feed: Feed) {
-    setEditing(feed);
-    setEditLeft(feed.leftOunces !== undefined ? String(feed.leftOunces) : '');
-    setEditRight(feed.rightOunces !== undefined ? String(feed.rightOunces) : '');
-    setEditNotes(feed.notes ?? '');
+  function deleteEntry(entry: Entry) {
+    const time = formatClock(entry.time);
+    if (entry.type === 'feed') {
+      const what = isPump(entry.feed) ? 'pumping session' : 'feed';
+      confirmDelete(`Delete this ${what}?`, time, () => props.onDeleteFeed(entry.feed.id));
+    } else if (entry.type === 'bottle') {
+      confirmDelete('Delete this bottle?', time, () => props.onDeleteBottle(entry.bottle.id));
+    } else {
+      confirmDelete('Delete this diaper?', time, () => props.onDeleteDiaper(entry.diaper.id));
+    }
+  }
+
+  function openEntry(entry: Entry) {
+    if (entry.type === 'bottle') setEditingBottle(entry.bottle);
+    else if (entry.type === 'diaper') setEditingDiaper(entry.diaper);
+    else {
+      const feed = entry.feed;
+      setEditing(feed);
+      setEditLeft(feed.leftOunces !== undefined ? String(feed.leftOunces) : '');
+      setEditRight(feed.rightOunces !== undefined ? String(feed.rightOunces) : '');
+      setEditNotes(feed.notes ?? '');
+    }
   }
 
   function saveEdit() {
     if (editing === null) return;
-    onUpdate({
+    props.onUpdateFeed({
       ...editing,
       leftOunces: parseOunces(editLeft),
       rightOunces: parseOunces(editRight),
       notes: editNotes.trim() || undefined,
     });
     setEditing(null);
+  }
+
+  // The icon, title and detail lines for one entry
+  function describeEntry(entry: Entry) {
+    if (entry.type === 'bottle') {
+      const { bottle } = entry;
+      return {
+        icon: <MaterialCommunityIcons name="baby-bottle-outline" size={20} color={colors.moon} />,
+        title: `Bottle · ${bottle.ounces} oz`,
+        details: [MILK_LABELS[bottle.milk], bottle.notes ?? ''],
+      };
+    }
+    if (entry.type === 'diaper') {
+      const { diaper } = entry;
+      return {
+        icon: (
+          <MaterialCommunityIcons name="human-baby-changing-table" size={20} color={colors.moon} />
+        ),
+        title: `Diaper · ${DIAPER_LABELS[diaper.type]}`,
+        details: [diaper.notes ?? ''],
+      };
+    }
+    const { feed } = entry;
+    const pump = isPump(feed);
+    return {
+      icon: pump ? (
+        <Ionicons name="water-outline" size={20} color={colors.moon} />
+      ) : (
+        <MaterialCommunityIcons name="mother-nurse" size={20} color={colors.moon} />
+      ),
+      title: `${pump ? 'Pumping' : 'Nursing'} · ${formatDuration(feedTotal(feed))}`,
+      details: [
+        describeDurations(feed.leftDuration, feed.rightDuration),
+        describeModes(feed.modeDurations),
+        describeOunces(feed.leftOunces, feed.rightOunces),
+        feed.notes ?? '',
+      ],
+    };
   }
 
   return (
@@ -144,11 +259,26 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
                 onPress={() => setSelected(date)}
               >
                 <Text style={styles.dayNumber}>{day}</Text>
-                <Text style={styles.dayCount}>{counts[key] ?? ''}</Text>
+                <View style={styles.countRow}>
+                  <Text style={styles.feedCount}>{feedCounts[key] ?? ''}</Text>
+                  <Text style={styles.diaperCount}>{diaperCounts[key] ?? ''}</Text>
+                </View>
               </Pressable>
             );
           })}
         </View>
+
+        <View style={styles.legend}>
+          <Text style={styles.feedCount}>●</Text>
+          <Text style={styles.legendText}>feeds</Text>
+          <Text style={styles.diaperCount}>●</Text>
+          <Text style={styles.legendText}>diapers</Text>
+        </View>
+
+        <Pressable onPress={chooseReport} style={styles.shareButton}>
+          <Ionicons name="share-outline" size={18} color={colors.accent} />
+          <Text style={styles.shareLabel}>Share a summary for the doctor</Text>
+        </Pressable>
 
         <View style={styles.divider} />
 
@@ -156,25 +286,35 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
           {WEEKDAYS[selected.getDay()]}, {MONTHS[selected.getMonth()]} {selected.getDate()}
         </Text>
         <Text style={styles.daySummary}>{summary}</Text>
-        {dayFeeds.length > 0 && (
-          <Text style={styles.dayHint}>Tap a feed to edit its ounces or notes</Text>
-        )}
+        {entries.length > 0 && <Text style={styles.dayHint}>Tap an entry to edit it</Text>}
 
-        {dayFeeds.map((feed) => {
-          const modes = describeModes(feed.modeDurations);
-          const ounces = describeOunces(feed.leftOunces, feed.rightOunces);
+        {entries.map((entry) => {
+          const { icon, title, details } = describeEntry(entry);
+          const id =
+            entry.type === 'feed'
+              ? entry.feed.id
+              : entry.type === 'bottle'
+                ? entry.bottle.id
+                : entry.diaper.id;
           return (
-            <Pressable key={feed.id} style={styles.feedRow} onPress={() => openEditor(feed)}>
-              <Text style={styles.feedTime}>{formatClock(feed.startTime)}</Text>
-              <View style={styles.feedBody}>
-                <Text style={styles.feedMain}>
-                  {describeDurations(feed.leftDuration, feed.rightDuration)}
-                </Text>
-                {modes !== '' && <Text style={styles.feedDetail}>{modes}</Text>}
-                {ounces !== '' && <Text style={styles.feedDetail}>{ounces}</Text>}
-                {feed.notes ? <Text style={styles.feedDetail}>{feed.notes}</Text> : null}
+            <Pressable
+              key={`${entry.type}-${id}`}
+              style={styles.entryRow}
+              onPress={() => openEntry(entry)}
+            >
+              <Text style={styles.entryTime}>{formatClock(entry.time)}</Text>
+              <View style={styles.entryIcon}>{icon}</View>
+              <View style={styles.entryBody}>
+                <Text style={styles.entryTitle}>{title}</Text>
+                {details
+                  .filter((line) => line !== '')
+                  .map((line, index) => (
+                    <Text key={index} style={styles.entryDetail}>
+                      {line}
+                    </Text>
+                  ))}
               </View>
-              <Pressable onPress={() => confirmDelete(feed)} hitSlop={12}>
+              <Pressable onPress={() => deleteEntry(entry)} hitSlop={12}>
                 <Ionicons name="trash-outline" size={20} color={colors.textFaint} />
               </Pressable>
             </Pressable>
@@ -192,8 +332,7 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
           <View style={styles.modalCard}>
             {editing && (
               <Text style={styles.modalTitle}>
-                {formatClock(editing.startTime)} ·{' '}
-                {describeDurations(editing.leftDuration, editing.rightDuration)}
+                {isPump(editing) ? 'Pumping' : 'Nursing'} · {formatClock(editing.startTime)}
               </Text>
             )}
 
@@ -217,6 +356,25 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
           </View>
         </View>
       </Modal>
+
+      <BottleModal
+        visible={editingBottle !== null}
+        editing={editingBottle}
+        onSave={(bottle) => {
+          props.onSaveBottle(bottle);
+          setEditingBottle(null);
+        }}
+        onClose={() => setEditingBottle(null)}
+      />
+      <DiaperModal
+        visible={editingDiaper !== null}
+        editing={editingDiaper}
+        onSave={(diaper) => {
+          props.onSaveDiaper(diaper);
+          setEditingDiaper(null);
+        }}
+        onClose={() => setEditingDiaper(null)}
+      />
     </>
   );
 }
@@ -248,22 +406,45 @@ const styles = StyleSheet.create({
   },
   cellSelected: { backgroundColor: colors.surface },
   dayNumber: { color: colors.text, fontSize: 16 },
-  dayCount: { color: colors.accent, fontSize: 12, fontWeight: '600' },
+  countRow: { flexDirection: 'row', gap: 5, height: 15 },
+  feedCount: { color: colors.accent, fontSize: 12, fontWeight: '600' },
+  diaperCount: { color: colors.moon, fontSize: 12, fontWeight: '600' },
+  legend: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 4,
+    marginTop: 8,
+  },
+  legendText: { color: colors.textFaint, fontSize: 12, marginRight: 10 },
+  shareButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    marginTop: 16,
+    paddingVertical: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: colors.accent,
+  },
+  shareLabel: { color: colors.accent, fontSize: 16, fontWeight: '600' },
   divider: { height: 1, backgroundColor: colors.surface, marginVertical: 16 },
   dayTitle: { color: colors.text, fontSize: 18, fontWeight: '600' },
   daySummary: { color: colors.textSoft, fontSize: 15, marginTop: 4 },
   dayHint: { color: colors.textFaint, fontSize: 13, marginTop: 4, marginBottom: 8 },
-  feedRow: {
+  entryRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: colors.card,
   },
-  feedTime: { color: colors.text, fontSize: 16, width: 90 },
-  feedBody: { flex: 1, marginRight: 12 },
-  feedMain: { color: colors.text, fontSize: 16 },
-  feedDetail: { color: colors.textSoft, fontSize: 14, marginTop: 4 },
+  entryTime: { color: colors.text, fontSize: 15, width: 76 },
+  entryIcon: { width: 28, paddingTop: 1 },
+  entryBody: { flex: 1, marginRight: 12 },
+  entryTitle: { color: colors.text, fontSize: 16 },
+  entryDetail: { color: colors.textSoft, fontSize: 14, marginTop: 3 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.6)',
