@@ -4,113 +4,130 @@ import { StatusBar } from 'expo-status-bar';
 
 type Side = 'left' | 'right';
 
-// Turns a number of seconds into text like "05:09"
-function formatTime(totalSeconds: number) {
+// Turns milliseconds into a "05:32" style string
+function formatTime(ms: number) {
+  const totalSeconds = Math.floor(ms / 1000);
   const minutes = Math.floor(totalSeconds / 60);
   const seconds = totalSeconds % 60;
   return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }
 
 export default function App() {
-  // Which side is being timed right now (null means the timer is stopped)
+  // Which side is being timed right now (null means no feed in progress)
   const [activeSide, setActiveSide] = useState<Side | null>(null);
-  // The clock time when the current feed started
+  // When the current feed started
   const [startTime, setStartTime] = useState<number | null>(null);
-  // The current clock time, refreshed every second while the timer runs
-  const [now, setNow] = useState(Date.now());
+  // How long the feed has lasted, in milliseconds
+  const [elapsed, setElapsed] = useState(0);
 
-  // While a side is active, update "now" once per second
+  // While a feed is running, update the elapsed time every second
   useEffect(() => {
-    if (activeSide === null) return;
-    const interval = setInterval(() => setNow(Date.now()), 1000);
+    if (activeSide === null || startTime === null) return;
+    const interval = setInterval(() => {
+      setElapsed(Date.now() - startTime);
+    }, 1000);
     return () => clearInterval(interval);
-  }, [activeSide]);
-
-  const elapsedSeconds =
-    startTime === null ? 0 : Math.max(0, Math.floor((now - startTime) / 1000));
+  }, [activeSide, startTime]);
 
   function handlePress(side: Side) {
-    const currentTime = Date.now();
-    setNow(currentTime);
     if (activeSide === side) {
-      // Tapped the running side: stop the timer
+      // Tapped the running side: stop the feed
+      setElapsed(Date.now() - (startTime ?? Date.now()));
       setActiveSide(null);
     } else {
-      // Start (or switch to) this side
-      setStartTime(currentTime);
+      // Start a feed on this side (or switch sides)
       setActiveSide(side);
+      setStartTime(Date.now());
+      setElapsed(0);
     }
   }
 
   return (
     <View style={styles.container}>
-      <StatusBar style="auto" />
-      <Text style={styles.title}>Nursing Tracker</Text>
+      <StatusBar style="light" />
+
       <Text style={styles.status}>
         {activeSide ? `Feeding on the ${activeSide} side` : 'Tap a side to start'}
       </Text>
-      <Text style={styles.timer}>{formatTime(elapsedSeconds)}</Text>
+
+      <Text style={styles.timer}>{formatTime(elapsed)}</Text>
 
       <View style={styles.buttonRow}>
-        <Pressable
-          style={[styles.button, activeSide === 'left' && styles.buttonActive]}
+        <SideButton
+          label="Left"
+          active={activeSide === 'left'}
           onPress={() => handlePress('left')}
-        >
-          <Text style={styles.buttonText}>{activeSide === 'left' ? 'Stop' : 'Left'}</Text>
-        </Pressable>
-        <Pressable
-          style={[styles.button, activeSide === 'right' && styles.buttonActive]}
+        />
+        <SideButton
+          label="Right"
+          active={activeSide === 'right'}
           onPress={() => handlePress('right')}
-        >
-          <Text style={styles.buttonText}>{activeSide === 'right' ? 'Stop' : 'Right'}</Text>
-        </Pressable>
+        />
       </View>
     </View>
+  );
+}
+
+type SideButtonProps = {
+  label: string;
+  active: boolean;
+  onPress: () => void;
+};
+
+function SideButton({ label, active, onPress }: SideButtonProps) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={[styles.button, active && styles.buttonActive]}
+    >
+      <Text style={styles.buttonLabel}>{label}</Text>
+      <Text style={styles.buttonHint}>{active ? 'Tap to stop' : 'Tap to start'}</Text>
+    </Pressable>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-    backgroundColor: '#fdf6f0',
+    backgroundColor: '#1c1b2e',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 24,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: '600',
-    color: '#4a3f55',
-    marginBottom: 8,
   },
   status: {
-    fontSize: 18,
-    color: '#7a6f85',
-    marginBottom: 24,
+    color: '#b8b5d1',
+    fontSize: 20,
+    marginBottom: 12,
   },
   timer: {
-    fontSize: 72,
+    color: '#ffffff',
+    fontSize: 80,
     fontWeight: '200',
-    color: '#4a3f55',
+    fontVariant: ['tabular-nums'],
     marginBottom: 48,
   },
   buttonRow: {
     flexDirection: 'row',
-    gap: 16,
+    gap: 24,
   },
   button: {
-    flex: 1,
-    paddingVertical: 40,
-    borderRadius: 24,
-    backgroundColor: '#b8a9c9',
+    width: 140,
+    height: 140,
+    borderRadius: 70,
+    backgroundColor: '#3a3857',
     alignItems: 'center',
+    justifyContent: 'center',
   },
   buttonActive: {
-    backgroundColor: '#e07a5f',
+    backgroundColor: '#e07a9b',
   },
-  buttonText: {
-    fontSize: 24,
-    fontWeight: '600',
+  buttonLabel: {
     color: '#ffffff',
+    fontSize: 26,
+    fontWeight: '600',
+  },
+  buttonHint: {
+    color: '#e4e2f2',
+    fontSize: 13,
+    marginTop: 4,
   },
 });
