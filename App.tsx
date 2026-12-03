@@ -26,15 +26,35 @@ type Feed = {
   leftOunces?: number;
   rightOunces?: number;
   notes?: string;
+  modeDurations?: Record<string, number>; // time in each pump mode, in milliseconds
 };
 
 const STORAGE_KEY = 'feeds';
-const MONTHS = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
+const CURRENT_KEY = 'currentFeed';
+
+// The pump modes offered on the timer screen. Add or rename modes here.
+const PUMP_MODES = ['Letdown', 'Expression'];
+
+// The quotes and tips shown on the start screen. Add, remove or reword them here.
+const MESSAGES = [
+  'You are exactly the mom your baby needs.',
+  'Every drop counts.',
+  "You're doing better than you think.",
+  'One feed at a time. You’ve got this.',
+  'Hard nights don’t last. Your love does.',
+  'Fed, held, and loved. That’s what matters.',
+  'Tip: Drink a glass of water each time you sit down to feed.',
+  'Tip: Keep a snack within reach. Making milk is hungry work.',
+  'Tip: Drop your shoulders and take a slow breath before you start.',
+  'Tip: Skin-to-skin time with baby can help your milk let down.',
+  'Tip: When pumping, looking at a photo of your baby can help with letdown.',
+  'Tip: Try starting on the side you finished on last time.',
+  'Tip: If feeding hurts the whole way through, a lactation consultant can help.',
 ];
-const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-const WEEKDAYS_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+
+function pickMessage() {
+  return MESSAGES[Math.floor(Math.random() * MESSAGES.length)];
+}
 
 // Turns milliseconds into a "05:32" style string
 function formatTime(ms: number) {
@@ -81,13 +101,22 @@ function describeOunces(left?: number, right?: number) {
   return parts.join(' · ');
 }
 
+// Builds "Letdown 2 min · Expression 15 min", or an empty string if no mode was used
+function describeModes(durations?: Record<string, number>) {
+  if (!durations) return '';
+  return Object.keys(durations)
+    .filter((name) => durations[name] >= 1000)
+    .map((name) => `${name} ${formatDuration(durations[name])}`)
+    .join(' · ');
+}
+
 // Turns typed text into a number (some keyboards type a comma instead of a decimal point)
 function parseOunces(text: string) {
   const amount = parseFloat(text.replace(',', '.'));
   return Number.isNaN(amount) ? undefined : amount;
 }
 
-// Feeds saved by the earlier version had one side each. This converts them to the new shape.
+// Feeds saved by the earliest version had one side each. This converts them to the new shape.
 function migrateFeed(old: any): Feed {
   if (old.leftDuration !== undefined) return old;
   const isLeft = old.side === 'left';
@@ -103,10 +132,14 @@ function migrateFeed(old: any): Feed {
 }
 
 export default function App() {
+  // Becomes true once the saved data has been read from the phone
+  const [loaded, setLoaded] = useState(false);
   // Which screen is showing
   const [tab, setTab] = useState<Tab>('feed');
   // All saved feeds
   const [feeds, setFeeds] = useState<Feed[]>([]);
+  // The quote or tip on the start screen
+  const [message, setMessage] = useState(pickMessage);
 
   // Which step of recording a feed we are on
   const [stage, setStage] = useState<Stage>('idle');
@@ -117,8 +150,12 @@ export default function App() {
   const [rightMs, setRightMs] = useState(0);
   // Which side is running right now (null means paused)
   const [activeSide, setActiveSide] = useState<Side | null>(null);
-  // When the running side was started
+  // When the current stretch of timing started
   const [segmentStart, setSegmentStart] = useState<number | null>(null);
+  // The selected pump mode (null means none)
+  const [mode, setMode] = useState<string | null>(null);
+  // Time already counted for each pump mode, in milliseconds
+  const [modeMs, setModeMs] = useState<Record<string, number>>({});
   // The current time, refreshed every second while a side is running
   const [now, setNow] = useState(Date.now());
 
@@ -127,12 +164,60 @@ export default function App() {
   const [rightOuncesText, setRightOuncesText] = useState('');
   const [notesText, setNotesText] = useState('');
 
-  // Load the saved feeds when the app opens
+  // When the app opens, load the saved feeds and any feed that was in progress
   useEffect(() => {
-    AsyncStorage.getItem(STORAGE_KEY).then((saved) => {
-      if (saved) setFeeds(JSON.parse(saved).map(migrateFeed));
-    });
+    async function load() {
+      const savedFeeds = await AsyncStorage.getItem(STORAGE_KEY);
+      if (savedFeeds) setFeeds(JSON.parse(savedFeeds).map(migrateFeed));
+
+      const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
+      if (savedCurrent) {
+        const current = JSON.parse(savedCurrent);
+        setStage(current.stage);
+        setFeedStart(current.feedStart);
+        setLeftMs(current.leftMs);
+        setRightMs(current.rightMs);
+        setActiveSide(current.activeSide);
+        setSegmentStart(current.segmentStart);
+        setMode(current.mode);
+        setModeMs(current.modeMs);
+        setLeftOuncesText(current.leftOuncesText);
+        setRightOuncesText(current.rightOuncesText);
+        setNotesText(current.notesText);
+        setNow(Date.now());
+      }
+      setLoaded(true);
+    }
+    load();
   }, []);
+
+  // Save the feed in progress every time it changes, so it survives the app closing
+  useEffect(() => {
+    if (!loaded) return;
+    if (stage === 'idle') {
+      AsyncStorage.removeItem(CURRENT_KEY);
+    } else {
+      AsyncStorage.setItem(
+        CURRENT_KEY,
+        JSON.stringify({
+          stage,
+          feedStart,
+          leftMs,
+          rightMs,
+          activeSide,
+          segmentStart,
+          mode,
+          modeMs,
+          leftOuncesText,
+          rightOuncesText,
+          notesText,
+        })
+      );
+    }
+  }, [
+    loaded, stage, feedStart, leftMs, rightMs, activeSide, segmentStart,
+    mode, modeMs, leftOuncesText, rightOuncesText, notesText,
+  ]);
 
   // While a side is running, refresh the clock every second
   useEffect(() => {
@@ -154,12 +239,22 @@ export default function App() {
     return counted + Math.max(0, now - segmentStart);
   }
 
-  // Adds the running side's time to that side's total
-  function countRunningSide(at: number) {
+  // A pump mode's total so far, including the part that is still running
+  function modeTotal(name: string) {
+    const counted = modeMs[name] ?? 0;
+    if (mode !== name || activeSide === null || segmentStart === null) return counted;
+    return counted + Math.max(0, now - segmentStart);
+  }
+
+  // Adds the time since the last change to the running side and the selected pump mode
+  function countRunningTime(at: number) {
     if (activeSide === null || segmentStart === null) return;
     const segment = at - segmentStart;
     if (activeSide === 'left') setLeftMs(leftMs + segment);
     else setRightMs(rightMs + segment);
+    if (mode !== null) {
+      setModeMs({ ...modeMs, [mode]: (modeMs[mode] ?? 0) + segment });
+    }
   }
 
   function startFeed() {
@@ -169,7 +264,7 @@ export default function App() {
 
   function handleSidePress(side: Side) {
     const at = Date.now();
-    countRunningSide(at);
+    countRunningTime(at);
 
     if (activeSide === side) {
       // Tapped the running side: pause
@@ -183,8 +278,21 @@ export default function App() {
     }
   }
 
+  function handleModePress(pressed: string) {
+    const at = Date.now();
+    countRunningTime(at);
+
+    // If a side is running, start a new stretch of timing from this moment
+    if (activeSide !== null) {
+      setSegmentStart(at);
+      setNow(at);
+    }
+    // Tapping the selected mode turns it off
+    setMode(mode === pressed ? null : pressed);
+  }
+
   function finishFeed() {
-    countRunningSide(Date.now());
+    countRunningTime(Date.now());
     setActiveSide(null);
     setSegmentStart(null);
     setStage('review');
@@ -198,9 +306,12 @@ export default function App() {
     setRightMs(0);
     setActiveSide(null);
     setSegmentStart(null);
+    setMode(null);
+    setModeMs({});
     setLeftOuncesText('');
     setRightOuncesText('');
     setNotesText('');
+    setMessage(pickMessage());
   }
 
   function saveCurrentFeed() {
@@ -213,6 +324,7 @@ export default function App() {
       leftOunces: parseOunces(leftOuncesText),
       rightOunces: parseOunces(rightOuncesText),
       notes: notesText.trim() || undefined,
+      modeDurations: Object.keys(modeMs).length > 0 ? modeMs : undefined,
     };
     saveFeeds([...feeds, feed]);
     resetFeed();
@@ -234,10 +346,15 @@ export default function App() {
     saveFeeds(feeds.map((feed) => (feed.id === updated.id ? updated : feed)));
   }
 
+  // Show a blank screen for the instant it takes to read the saved data
+  if (!loaded) return <View style={styles.container} />;
+
   // The line above the timer
   let status = 'Tap a side to start';
   if (activeSide) status = `Feeding on the ${activeSide} side`;
   else if (leftMs + rightMs > 0) status = 'Paused';
+
+  const modeSummary = describeModes(modeMs);
 
   return (
     <View style={styles.container}>
@@ -246,7 +363,7 @@ export default function App() {
       <View style={styles.screen}>
         {tab === 'feed' && stage === 'idle' && (
           <View style={styles.centered}>
-            <Text style={styles.status}>Ready when you are</Text>
+            <Text style={styles.message}>{message}</Text>
             <Pressable onPress={startFeed} style={styles.startButton}>
               <Text style={styles.startLabel}>Start feed</Text>
             </Pressable>
@@ -273,6 +390,21 @@ export default function App() {
               />
             </View>
 
+            <Text style={styles.modeTitle}>Pump mode (optional)</Text>
+            <View style={styles.modeRow}>
+              {PUMP_MODES.map((name) => (
+                <Pressable
+                  key={name}
+                  onPress={() => handleModePress(name)}
+                  style={[styles.modeChip, mode === name && styles.modeChipActive]}
+                >
+                  <Text style={styles.modeLabel}>
+                    {name} · {formatTime(modeTotal(name))}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
             <Pressable onPress={finishFeed} style={styles.finishButton}>
               <Text style={styles.finishLabel}>Finish feed</Text>
             </Pressable>
@@ -291,6 +423,7 @@ export default function App() {
               Started at {formatClock(feedStart ?? Date.now())} · {formatDuration(leftMs + rightMs)} total
             </Text>
             <Text style={styles.reviewLine}>{describeDurations(leftMs, rightMs)}</Text>
+            {modeSummary !== '' && <Text style={styles.reviewLine}>{modeSummary}</Text>}
 
             <DetailsFields
               leftOunces={leftOuncesText}
@@ -472,6 +605,7 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
 
         {dayFeeds.map((feed) => {
           const ounces = describeOunces(feed.leftOunces, feed.rightOunces);
+          const modes = describeModes(feed.modeDurations);
           return (
             <Pressable key={feed.id} style={styles.feedRow} onPress={() => openEditor(feed)}>
               <Text style={styles.feedTime}>{formatClock(feed.startTime)}</Text>
@@ -479,6 +613,7 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
                 <Text style={styles.feedMain}>
                   {describeDurations(feed.leftDuration, feed.rightDuration)}
                 </Text>
+                {modes !== '' && <Text style={styles.feedDetail}>{modes}</Text>}
                 {ounces !== '' && <Text style={styles.feedDetail}>{ounces}</Text>}
                 {feed.notes ? <Text style={styles.feedDetail}>{feed.notes}</Text> : null}
               </View>
@@ -528,6 +663,13 @@ function History({ feeds, onDelete, onUpdate }: HistoryProps) {
     </>
   );
 }
+
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const WEEKDAYS_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
 // The ounces and notes fields, used on the summary screen and in the History edit box
 type DetailsFieldsProps = {
@@ -629,6 +771,14 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  message: {
+    color: '#e4e2f2',
+    fontSize: 20,
+    lineHeight: 28,
+    textAlign: 'center',
+    paddingHorizontal: 32,
+    marginBottom: 24,
+  },
   status: {
     color: '#b8b5d1',
     fontSize: 20,
@@ -653,7 +803,7 @@ const styles = StyleSheet.create({
     fontSize: 80,
     fontWeight: '200',
     fontVariant: ['tabular-nums'],
-    marginBottom: 40,
+    marginBottom: 32,
   },
   buttonRow: {
     flexDirection: 'row',
@@ -686,8 +836,35 @@ const styles = StyleSheet.create({
     fontSize: 13,
     marginTop: 4,
   },
+  modeTitle: {
+    color: '#b8b5d1',
+    fontSize: 14,
+    marginTop: 28,
+    marginBottom: 10,
+  },
+  modeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'center',
+    gap: 10,
+    paddingHorizontal: 16,
+  },
+  modeChip: {
+    backgroundColor: '#3a3857',
+    borderRadius: 20,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+  },
+  modeChipActive: {
+    backgroundColor: '#e07a9b',
+  },
+  modeLabel: {
+    color: '#ffffff',
+    fontSize: 15,
+    fontVariant: ['tabular-nums'],
+  },
   finishButton: {
-    marginTop: 40,
+    marginTop: 32,
     paddingVertical: 14,
     paddingHorizontal: 36,
     borderRadius: 28,
@@ -850,7 +1027,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#2b2a44',
   },
-  feedTime: {
+ feedTime: {
     color: '#ffffff',
     fontSize: 16,
     width: 90,
