@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Alert, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors } from './theme';
 import DetailsFields from './DetailsFields';
 import {
@@ -115,13 +116,13 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
       <ScrollView contentContainerStyle={styles.history}>
         <View style={styles.monthRow}>
           <Pressable onPress={() => changeMonth(-1)} hitSlop={16}>
-            <Text style={styles.monthArrow}>‹</Text>
+            <Ionicons name="chevron-back" size={26} color={colors.accent} />
           </Pressable>
           <Text style={styles.monthTitle}>
             {MONTHS[monthIndex]} {year}
           </Text>
           <Pressable onPress={() => changeMonth(1)} hitSlop={16}>
-            <Text style={styles.monthArrow}>›</Text>
+            <Ionicons name="chevron-forward" size={26} color={colors.accent} />
           </Pressable>
         </View>
 
@@ -174,7 +175,7 @@ export default function History({ feeds, onDelete, onUpdate }: HistoryProps) {
                 {feed.notes ? <Text style={styles.feedDetail}>{feed.notes}</Text> : null}
               </View>
               <Pressable onPress={() => confirmDelete(feed)} hitSlop={12}>
-                <Text style={styles.feedDelete}>✕</Text>
+                <Ionicons name="trash-outline" size={20} color={colors.textFaint} />
               </Pressable>
             </Pressable>
           );
@@ -230,7 +231,6 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   monthTitle: { color: colors.text, fontSize: 22, fontWeight: '600' },
-  monthArrow: { color: colors.accent, fontSize: 36, paddingHorizontal: 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap' },
   weekday: {
     width: '14.28%',
@@ -264,7 +264,6 @@ const styles = StyleSheet.create({
   feedBody: { flex: 1, marginRight: 12 },
   feedMain: { color: colors.text, fontSize: 16 },
   feedDetail: { color: colors.textSoft, fontSize: 14, marginTop: 4 },
-  feedDelete: { color: colors.accent, fontSize: 18, paddingHorizontal: 4 },
   modalBackdrop: {
     flex: 1,
     backgroundColor: 'rgba(0, 0, 0, 0.6)',
