@@ -116,3 +116,15 @@ export function migrateFeed(old: any): Feed {
     notes: old.notes,
   };
 }
+
+const SHORT_DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const SHORT_MONTHS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
+];
+
+// Turns a timestamp into "Thu, Dec 3"
+export function formatDate(timestamp: number) {
+  const date = new Date(timestamp);
+  return `${SHORT_DAYS[date.getDay()]}, ${SHORT_MONTHS[date.getMonth()]} ${date.getDate()}`;
+}
