@@ -1,5 +1,14 @@
 import { useEffect, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -12,6 +21,8 @@ type Feed = {
   side: Side;
   startTime: number; // when the feed started (a timestamp in milliseconds)
   duration: number; // how long it lasted, in milliseconds
+  ounces?: number; // optional: amount for this side
+  notes?: string; // optional: free text
 };
 
 const STORAGE_KEY = 'feeds';
@@ -49,6 +60,10 @@ function formatClock(timestamp: number) {
 // A label like "2025-2-12" used to group feeds by day
 function dayKey(date: Date) {
   return `${date.getFullYear()}-${date.getMonth()}-${date.getDate()}`;
+}
+
+function sideLabel(side: Side) {
+  return side === 'left' ? 'Left' : 'Right';
 }
 
 export default function App() {
@@ -115,6 +130,11 @@ export default function App() {
     saveFeeds(feeds.filter((feed) => feed.id !== id));
   }
 
+  // Replaces a saved feed with an edited version (same id)
+  function updateFeed(updated: Feed) {
+    saveFeeds(feeds.map((feed) => (feed.id === updated.id ? updated : feed)));
+  }
+
   return (
     <View style={styles.container}>
       <StatusBar style="light" />
@@ -142,7 +162,7 @@ export default function App() {
             </View>
           </View>
         ) : (
-          <History feeds={feeds} onDelete={deleteFeed} />
+          <History feeds={feeds} onDelete={deleteFeed} onUpdate={updateFeed} />
         )}
       </View>
 
@@ -157,14 +177,20 @@ export default function App() {
 type HistoryProps = {
   feeds: Feed[];
   onDelete: (id: string) => void;
+  onUpdate: (feed: Feed) => void;
 };
 
-function History({ feeds, onDelete }: HistoryProps) {
+function History({ feeds, onDelete, onUpdate }: HistoryProps) {
   const today = new Date();
   // The month being shown (stored as the first day of that month)
   const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
   // The day whose feeds are listed below the calendar
   const [selected, setSelected] = useState(today);
+  // The feed being edited (null means the edit box is closed)
+  const [editing, setEditing] = useState<Feed | null>(null);
+  // What is typed in the edit box
+  const [ouncesText, setOuncesText] = useState('');
+  const [notesText, setNotesText] = useState('');
 
   // Count the feeds on each day
   const counts: Record<string, number> = {};
@@ -187,6 +213,15 @@ function History({ feeds, onDelete }: HistoryProps) {
     .filter((feed) => dayKey(new Date(feed.startTime)) === selectedKey)
     .sort((a, b) => a.startTime - b.startTime);
   const totalMs = dayFeeds.reduce((sum, feed) => sum + feed.duration, 0);
+  const totalOunces =
+    Math.round(dayFeeds.reduce((sum, feed) => sum + (feed.ounces ?? 0), 0) * 100) / 100;
+
+  // The line under the day title, like "6 feeds · 1h 42m total · 12.5 oz"
+  let summary = 'No feeds on this day';
+  if (dayFeeds.length > 0) {
+    summary = `${dayFeeds.length} ${dayFeeds.length === 1 ? 'feed' : 'feeds'} · ${formatDuration(totalMs)} total`;
+    if (totalOunces > 0) summary += ` · ${totalOunces} oz`;
+  }
 
   function changeMonth(step: number) {
     setMonth(new Date(year, monthIndex + step, 1));
@@ -203,66 +238,139 @@ function History({ feeds, onDelete }: HistoryProps) {
     );
   }
 
+  // Opens the edit box, filled in with what the feed already has
+  function openEditor(feed: Feed) {
+    setEditing(feed);
+    setOuncesText(feed.ounces !== undefined ? String(feed.ounces) : '');
+    setNotesText(feed.notes ?? '');
+  }
+
+  function saveEdit() {
+    if (editing === null) return;
+    // Some keyboards type a comma instead of a decimal point
+    const amount = parseFloat(ouncesText.replace(',', '.'));
+    onUpdate({
+      ...editing,
+      ounces: Number.isNaN(amount) ? undefined : amount,
+      notes: notesText.trim() || undefined,
+    });
+    setEditing(null);
+  }
+
   return (
-    <ScrollView contentContainerStyle={styles.history}>
-      <View style={styles.monthRow}>
-        <Pressable onPress={() => changeMonth(-1)} hitSlop={16}>
-          <Text style={styles.monthArrow}>‹</Text>
-        </Pressable>
-        <Text style={styles.monthTitle}>
-          {MONTHS[monthIndex]} {year}
-        </Text>
-        <Pressable onPress={() => changeMonth(1)} hitSlop={16}>
-          <Text style={styles.monthArrow}>›</Text>
-        </Pressable>
-      </View>
-
-      <View style={styles.grid}>
-        {WEEKDAYS_SHORT.map((name) => (
-          <Text key={name} style={styles.weekday}>
-            {name}
+    <>
+      <ScrollView contentContainerStyle={styles.history}>
+        <View style={styles.monthRow}>
+          <Pressable onPress={() => changeMonth(-1)} hitSlop={16}>
+            <Text style={styles.monthArrow}>‹</Text>
+          </Pressable>
+          <Text style={styles.monthTitle}>
+            {MONTHS[monthIndex]} {year}
           </Text>
-        ))}
-
-        {cells.map((day, index) => {
-          if (day === null) return <View key={index} style={styles.cell} />;
-          const date = new Date(year, monthIndex, day);
-          const key = dayKey(date);
-          return (
-            <Pressable
-              key={index}
-              style={[styles.cell, key === selectedKey && styles.cellSelected]}
-              onPress={() => setSelected(date)}
-            >
-              <Text style={styles.dayNumber}>{day}</Text>
-              <Text style={styles.dayCount}>{counts[key] ?? ''}</Text>
-            </Pressable>
-          );
-        })}
-      </View>
-
-      <View style={styles.divider} />
-
-      <Text style={styles.dayTitle}>
-        {WEEKDAYS[selected.getDay()]}, {MONTHS[selected.getMonth()]} {selected.getDate()}
-      </Text>
-      <Text style={styles.daySummary}>
-        {dayFeeds.length === 0
-          ? 'No feeds on this day'
-          : `${dayFeeds.length} ${dayFeeds.length === 1 ? 'feed' : 'feeds'} · ${formatDuration(totalMs)} total`}
-      </Text>
-
-      {dayFeeds.map((feed) => (
-        <View key={feed.id} style={styles.feedRow}>
-          <Text style={styles.feedTime}>{formatClock(feed.startTime)}</Text>
-          <Text style={styles.feedSide}>{feed.side === 'left' ? 'Left' : 'Right'}</Text>
-          <Text style={styles.feedDuration}>{formatDuration(feed.duration)}</Text>
-          <Pressable onPress={() => confirmDelete(feed)} hitSlop={12}>
-            <Text style={styles.feedDelete}>✕</Text>
+          <Pressable onPress={() => changeMonth(1)} hitSlop={16}>
+            <Text style={styles.monthArrow}>›</Text>
           </Pressable>
         </View>
-      ))}
-    </ScrollView>
+
+        <View style={styles.grid}>
+          {WEEKDAYS_SHORT.map((name) => (
+            <Text key={name} style={styles.weekday}>
+              {name}
+            </Text>
+          ))}
+
+          {cells.map((day, index) => {
+            if (day === null) return <View key={index} style={styles.cell} />;
+            const date = new Date(year, monthIndex, day);
+            const key = dayKey(date);
+            return (
+              <Pressable
+                key={index}
+                style={[styles.cell, key === selectedKey && styles.cellSelected]}
+                onPress={() => setSelected(date)}
+              >
+                <Text style={styles.dayNumber}>{day}</Text>
+                <Text style={styles.dayCount}>{counts[key] ?? ''}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+
+        <View style={styles.divider} />
+
+        <Text style={styles.dayTitle}>
+          {WEEKDAYS[selected.getDay()]}, {MONTHS[selected.getMonth()]} {selected.getDate()}
+        </Text>
+        <Text style={styles.daySummary}>{summary}</Text>
+        {dayFeeds.length > 0 && (
+          <Text style={styles.dayHint}>Tap a feed to add ounces or notes</Text>
+        )}
+
+        {dayFeeds.map((feed) => (
+          <Pressable key={feed.id} style={styles.feedRow} onPress={() => openEditor(feed)}>
+            <View style={styles.feedMain}>
+              <Text style={styles.feedTime}>{formatClock(feed.startTime)}</Text>
+              <Text style={styles.feedSide}>{sideLabel(feed.side)}</Text>
+              <Text style={styles.feedDuration}>
+                {formatDuration(feed.duration)}
+                {feed.ounces !== undefined ? ` · ${feed.ounces} oz` : ''}
+              </Text>
+              <Pressable onPress={() => confirmDelete(feed)} hitSlop={12}>
+                <Text style={styles.feedDelete}>✕</Text>
+              </Pressable>
+            </View>
+            {feed.notes ? <Text style={styles.feedNotes}>{feed.notes}</Text> : null}
+          </Pressable>
+        ))}
+      </ScrollView>
+
+      <Modal
+        visible={editing !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setEditing(null)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            {editing && (
+              <Text style={styles.modalTitle}>
+                {formatClock(editing.startTime)} · {sideLabel(editing.side)} ·{' '}
+                {formatDuration(editing.duration)}
+              </Text>
+            )}
+
+            <Text style={styles.inputLabel}>Ounces</Text>
+            <TextInput
+              style={styles.input}
+              value={ouncesText}
+              onChangeText={setOuncesText}
+              keyboardType="decimal-pad"
+              placeholder="e.g. 2.5"
+              placeholderTextColor="#7a7896"
+            />
+
+            <Text style={styles.inputLabel}>Notes</Text>
+            <TextInput
+              style={[styles.input, styles.inputNotes]}
+              value={notesText}
+              onChangeText={setNotesText}
+              multiline
+              placeholder="Anything worth remembering"
+              placeholderTextColor="#7a7896"
+            />
+
+            <View style={styles.modalButtons}>
+              <Pressable onPress={() => setEditing(null)} style={styles.modalButton}>
+                <Text style={styles.modalCancel}>Cancel</Text>
+              </Pressable>
+              <Pressable onPress={saveEdit} style={[styles.modalButton, styles.modalSave]}>
+                <Text style={styles.modalSaveLabel}>Save</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    </>
   );
 }
 
@@ -418,14 +526,21 @@ const styles = StyleSheet.create({
     color: '#b8b5d1',
     fontSize: 15,
     marginTop: 4,
-    marginBottom: 12,
+  },
+  dayHint: {
+    color: '#7a7896',
+    fontSize: 13,
+    marginTop: 4,
+    marginBottom: 8,
   },
   feedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
     paddingVertical: 12,
     borderBottomWidth: 1,
     borderBottomColor: '#2b2a44',
+  },
+  feedMain: {
+    flexDirection: 'row',
+    alignItems: 'center',
   },
   feedTime: {
     color: '#ffffff',
@@ -446,6 +561,70 @@ const styles = StyleSheet.create({
     color: '#e07a9b',
     fontSize: 18,
     paddingHorizontal: 4,
+  },
+  feedNotes: {
+    color: '#b8b5d1',
+    fontSize: 14,
+    marginTop: 6,
+  },
+
+  // Edit box
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.6)',
+    paddingHorizontal: 24,
+    paddingTop: 100,
+  },
+  modalCard: {
+    backgroundColor: '#2b2a44',
+    borderRadius: 16,
+    padding: 20,
+  },
+  modalTitle: {
+    color: '#ffffff',
+    fontSize: 18,
+    fontWeight: '600',
+    marginBottom: 8,
+  },
+  inputLabel: {
+    color: '#b8b5d1',
+    fontSize: 14,
+    marginTop: 12,
+    marginBottom: 6,
+  },
+  input: {
+    backgroundColor: '#1c1b2e',
+    color: '#ffffff',
+    fontSize: 16,
+    borderRadius: 10,
+    padding: 12,
+  },
+  inputNotes: {
+    height: 90,
+    textAlignVertical: 'top',
+  },
+  modalButtons: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+    gap: 12,
+    marginTop: 20,
+  },
+  modalButton: {
+    paddingVertical: 10,
+    paddingHorizontal: 18,
+    borderRadius: 10,
+  },
+  modalCancel: {
+    color: '#b8b5d1',
+    fontSize: 16,
+  },
+  modalSave: {
+    backgroundColor: '#e07a9b',
+  },
+  modalSaveLabel: {
+    color: '#ffffff',
+    fontSize: 16,
+    fontWeight: '600',
   },
 
   // Tab bar
