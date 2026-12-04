@@ -1,10 +1,21 @@
 import { useState } from 'react';
-import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import DetailsFields from './DetailsFields';
 import { BottleModal, DiaperModal } from './LogModals';
 import { buildReport } from './report';
+import BackupSection, { type AppData } from './Backup';
 import {
   type Bottle,
   type Diaper,
@@ -56,6 +67,7 @@ type HistoryProps = {
   onDeleteBottle: (id: string) => void;
   onSaveDiaper: (diaper: Diaper) => void;
   onDeleteDiaper: (id: string) => void;
+  onRestore: (data: AppData) => void;
 };
 
 export default function History(props: HistoryProps) {
@@ -320,6 +332,8 @@ export default function History(props: HistoryProps) {
             </Pressable>
           );
         })}
+
+        <BackupSection data={{ feeds, bottles, diapers }} onRestore={props.onRestore} />
       </ScrollView>
 
       <Modal
@@ -360,7 +374,7 @@ export default function History(props: HistoryProps) {
       <BottleModal
         visible={editingBottle !== null}
         editing={editingBottle}
-        onSave={(bottle) => {
+        onSave={(bottle: Bottle) => {
           props.onSaveBottle(bottle);
           setEditingBottle(null);
         }}
@@ -369,7 +383,7 @@ export default function History(props: HistoryProps) {
       <DiaperModal
         visible={editingDiaper !== null}
         editing={editingDiaper}
-        onSave={(diaper) => {
+        onSave={(diaper: Diaper) => {
           props.onSaveDiaper(diaper);
           setEditingDiaper(null);
         }}

@@ -496,18 +496,23 @@ export default function App() {
             onDeleteBottle={(id) => saveBottles(bottles.filter((item) => item.id !== id))}
             onSaveDiaper={upsertDiaper}
             onDeleteDiaper={(id) => saveDiapers(diapers.filter((item) => item.id !== id))}
+            onRestore={(data) => {
+              saveFeeds(data.feeds);
+              saveBottles(data.bottles);
+              saveDiapers(data.diapers);
+            }}
           />
         )}
       </View>
 
       <View style={styles.tabBar}>
         <Pressable onPress={() => setTab('feed')} style={styles.tabButton}>
-          <MaterialCommunityIcons
-            name="baby-bottle-outline"
+          <Ionicons
+            name="add-circle-outline"
             size={24}
             color={tab === 'feed' ? colors.accent : colors.textSoft}
           />
-          <Text style={[styles.tabLabel, tab === 'feed' && styles.tabLabelActive]}>Feed</Text>
+          <Text style={[styles.tabLabel, tab === 'feed' && styles.tabLabelActive]}>Track</Text>
         </Pressable>
         <Pressable onPress={() => setTab('history')} style={styles.tabButton}>
           <Ionicons
