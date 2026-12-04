@@ -2,15 +2,20 @@
 import {
   type Bottle,
   type Diaper,
+  type Dose,
   type Feed,
+  type Temperature,
   type MilkType,
   type Settings,
   MILK_LABELS,
+  TEMP_METHOD_LABELS,
   dayKey,
   describeNight,
   feedTotal,
   formatDate,
+  formatClock,
   formatDuration,
+  formatTemp,
   isNight,
   isPump,
 } from './helpers';
@@ -105,6 +110,8 @@ export function buildReport(
   diapers: Diaper[],
   days: number,
   settings: Settings,
+  doses: Dose[] = [],
+  temps: Temperature[] = [],
   today = new Date(),
 ) {
   // One entry per day, oldest first
@@ -162,6 +169,29 @@ export function buildReport(
     lines.push('');
     lines.push(`Bottles in this period: ${milkParts.join(', ')}`);
   }
+  // Every dose and temperature in the period, oldest first, so the doctor can see the timeline
+  const healthLines = [
+    ...doses
+      .filter((dose) => dose.time >= firstDay)
+      .map((dose) => ({
+        time: dose.time,
+        text: `${dose.medicine}${dose.amount ? ` ${dose.amount}` : ''}`,
+      })),
+    ...temps
+      .filter((temp) => temp.time >= firstDay)
+      .map((temp) => ({
+        time: temp.time,
+        text: `Temperature ${formatTemp(temp)}${temp.method ? ` (${TEMP_METHOD_LABELS[temp.method].toLowerCase()})` : ''}`,
+      })),
+  ].sort((a, b) => a.time - b.time);
+  if (healthLines.length > 0) {
+    lines.push('');
+    lines.push('Medicines and temperatures');
+    for (const item of healthLines) {
+      lines.push(`${formatDate(item.time)} ${formatClock(item.time)}: ${item.text}`);
+    }
+  }
+
   lines.push('');
   lines.push(`Night hours: ${describeNight(settings)}`);
   lines.push('');

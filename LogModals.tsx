@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { colors } from './theme';
 import {
   type Bottle,
@@ -13,7 +13,7 @@ import {
 } from './helpers';
 
 // A row of buttons where one option is picked, like Wet / Dirty / Both
-function Choices<T extends string>(props: {
+export function Choices<T extends string>(props: {
   options: Record<T, string>;
   value: T;
   onChange: (value: T) => void;
@@ -35,7 +35,7 @@ function Choices<T extends string>(props: {
 }
 
 // The box around each form, with Cancel and Save at the bottom
-function Sheet(props: {
+export function Sheet(props: {
   visible: boolean;
   title: string;
   canSave: boolean;
@@ -46,28 +46,35 @@ function Sheet(props: {
   return (
     <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
       <View style={styles.backdrop}>
-        <View style={styles.card}>
-          <Text style={styles.title}>{props.title}</Text>
-          {props.children}
-          <View style={styles.buttons}>
-            <Pressable onPress={props.onClose} style={styles.button}>
-              <Text style={styles.cancel}>Cancel</Text>
-            </Pressable>
-            <Pressable
-              onPress={props.onSave}
-              disabled={!props.canSave}
-              style={[styles.button, styles.save, !props.canSave && styles.saveDisabled]}
-            >
-              <Text style={styles.saveLabel}>Save</Text>
-            </Pressable>
+        {/* Scrolls if the keyboard would cover part of a longer form */}
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          automaticallyAdjustKeyboardInsets
+        >
+          <View style={styles.card}>
+            <Text style={styles.title}>{props.title}</Text>
+            {props.children}
+            <View style={styles.buttons}>
+              <Pressable onPress={props.onClose} style={styles.button}>
+                <Text style={styles.cancel}>Cancel</Text>
+              </Pressable>
+              <Pressable
+                onPress={props.onSave}
+                disabled={!props.canSave}
+                style={[styles.button, styles.save, !props.canSave && styles.saveDisabled]}
+              >
+                <Text style={styles.saveLabel}>Save</Text>
+              </Pressable>
+            </View>
           </View>
-        </View>
+        </ScrollView>
       </View>
     </Modal>
   );
 }
 
-function NotesField(props: { value: string; onChange: (text: string) => void }) {
+export function NotesField(props: { value: string; onChange: (text: string) => void }) {
   return (
     <>
       <Text style={styles.label}>Notes</Text>
@@ -182,12 +189,8 @@ export function DiaperModal({ visible, editing, onSave, onClose }: DiaperModalPr
 }
 
 const styles = StyleSheet.create({
-  backdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(0, 0, 0, 0.6)',
-    paddingHorizontal: 24,
-    paddingTop: 100,
-  },
+  backdrop: { flex: 1, backgroundColor: 'rgba(0, 0, 0, 0.6)' },
+  scrollContent: { paddingHorizontal: 24, paddingTop: 100, paddingBottom: 40 },
   card: { backgroundColor: colors.card, borderRadius: 16, padding: 20 },
   title: { color: colors.text, fontSize: 20, fontWeight: '600' },
   label: { color: colors.textSoft, fontSize: 14, marginTop: 16, marginBottom: 6 },
@@ -221,3 +224,6 @@ const styles = StyleSheet.create({
   saveDisabled: { opacity: 0.4 },
   saveLabel: { color: colors.text, fontSize: 16, fontWeight: '600' },
 });
+
+// The form styles, shared with HealthModals.tsx
+export const formStyles = styles;

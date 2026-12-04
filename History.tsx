@@ -4,15 +4,20 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import DetailsFields from './DetailsFields';
 import { BottleModal, DiaperModal } from './LogModals';
+import { DoseModal, TempModal } from './HealthModals';
 import { buildReport } from './report';
 import BackupSection, { type AppData } from './Backup';
 import {
   type Bottle,
   type Diaper,
+  type Dose,
   type Feed,
+  type Medicine,
   type Settings,
+  type Temperature,
   DIAPER_LABELS,
   MILK_LABELS,
+  TEMP_METHOD_LABELS,
   dayKey,
   describeDurations,
   describeModes,
@@ -20,6 +25,8 @@ import {
   feedTotal,
   formatClock,
   formatDuration,
+  formatTemp,
+  isFeverRange,
   isNight,
   isPump,
   parseOunces,
@@ -43,11 +50,22 @@ const MONTHS = [
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEKDAYS_SHORT = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 
-// One line in the day list: a nursing or pumping session, a bottle, or a diaper
+// One line in the day list: a nursing or pumping session, a bottle, a diaper,
+// a dose of medicine, or a temperature reading
 type Entry =
   | { type: 'feed'; time: number; feed: Feed }
   | { type: 'bottle'; time: number; bottle: Bottle }
-  | { type: 'diaper'; time: number; diaper: Diaper };
+  | { type: 'diaper'; time: number; diaper: Diaper }
+  | { type: 'dose'; time: number; dose: Dose }
+  | { type: 'temp'; time: number; temp: Temperature };
+
+function entryId(entry: Entry) {
+  if (entry.type === 'feed') return entry.feed.id;
+  if (entry.type === 'bottle') return entry.bottle.id;
+  if (entry.type === 'diaper') return entry.diaper.id;
+  if (entry.type === 'dose') return entry.dose.id;
+  return entry.temp.id;
+}
 
 type HistoryProps = {
   feeds: Feed[];
@@ -59,12 +77,19 @@ type HistoryProps = {
   onDeleteBottle: (id: string) => void;
   onSaveDiaper: (diaper: Diaper) => void;
   onDeleteDiaper: (id: string) => void;
+  medicines: Medicine[];
+  doses: Dose[];
+  temps: Temperature[];
+  onSaveDose: (dose: Dose, medicine: Medicine) => void;
+  onDeleteDose: (id: string) => void;
+  onSaveTemp: (temp: Temperature) => void;
+  onDeleteTemp: (id: string) => void;
   onRestore: (data: AppData) => void;
   settings: Settings;
 };
 
 export default function History(props: HistoryProps) {
-  const { feeds, bottles, diapers, settings } = props;
+  const { feeds, bottles, diapers, medicines, doses, temps, settings } = props;
   const today = new Date();
   // The month being shown (stored as the first day of that month)
   const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -74,6 +99,8 @@ export default function History(props: HistoryProps) {
   const [editing, setEditing] = useState<Feed | null>(null);
   const [editingBottle, setEditingBottle] = useState<Bottle | null>(null);
   const [editingDiaper, setEditingDiaper] = useState<Diaper | null>(null);
+  const [editingDose, setEditingDose] = useState<Dose | null>(null);
+  const [editingTemp, setEditingTemp] = useState<Temperature | null>(null);
   // What is typed in the feed edit box
   const [editLeft, setEditLeft] = useState('');
   const [editRight, setEditRight] = useState('');
@@ -111,6 +138,12 @@ export default function History(props: HistoryProps) {
     ...diapers
       .filter((diaper) => onSelectedDay(diaper.time))
       .map((diaper): Entry => ({ type: 'diaper', time: diaper.time, diaper })),
+    ...doses
+      .filter((dose) => onSelectedDay(dose.time))
+      .map((dose): Entry => ({ type: 'dose', time: dose.time, dose })),
+    ...temps
+      .filter((temp) => onSelectedDay(temp.time))
+      .map((temp): Entry => ({ type: 'temp', time: temp.time, temp })),
   ].sort((a, b) => a.time - b.time);
 
   // The line under the day title, like "6 feeds · 1h 42m nursing · 12 oz fed · 5 diapers"
@@ -132,11 +165,19 @@ export default function History(props: HistoryProps) {
   if (totals.diaperCount > 0) {
     parts.push(`${totals.diaperCount} ${totals.diaperCount === 1 ? 'diaper' : 'diapers'}`);
   }
+  const dayDoses = entries.filter((entry) => entry.type === 'dose').length;
+  if (dayDoses > 0) parts.push(`${dayDoses} ${dayDoses === 1 ? 'dose' : 'doses'}`);
+  const dayTemps = temps.filter((temp) => onSelectedDay(temp.time));
+  if (dayTemps.length > 0) {
+    // The highest reading of the day, like "highest 101.2°F"
+    const highest = dayTemps.reduce((top, temp) => (temp.value > top.value ? temp : top));
+    parts.push(`highest ${formatTemp(highest)}`);
+  }
   const summary = parts.length > 0 ? parts.join(' · ') : 'Nothing logged on this day';
 
   // Opens the phone's share sheet with a text summary of the last few days
   function shareReport(days: number) {
-    const message = buildReport(feeds, bottles, diapers, days, settings);
+    const message = buildReport(feeds, bottles, diapers, days, settings, doses, temps);
     Share.share({ message }).catch(() => {});
   }
 
@@ -166,14 +207,20 @@ export default function History(props: HistoryProps) {
       confirmDelete(`Delete this ${what}?`, time, () => props.onDeleteFeed(entry.feed.id));
     } else if (entry.type === 'bottle') {
       confirmDelete('Delete this bottle?', time, () => props.onDeleteBottle(entry.bottle.id));
-    } else {
+    } else if (entry.type === 'diaper') {
       confirmDelete('Delete this diaper?', time, () => props.onDeleteDiaper(entry.diaper.id));
+    } else if (entry.type === 'dose') {
+      confirmDelete('Delete this dose?', time, () => props.onDeleteDose(entry.dose.id));
+    } else {
+      confirmDelete('Delete this reading?', time, () => props.onDeleteTemp(entry.temp.id));
     }
   }
 
   function openEntry(entry: Entry) {
     if (entry.type === 'bottle') setEditingBottle(entry.bottle);
     else if (entry.type === 'diaper') setEditingDiaper(entry.diaper);
+    else if (entry.type === 'dose') setEditingDose(entry.dose);
+    else if (entry.type === 'temp') setEditingTemp(entry.temp);
     else {
       const feed = entry.feed;
       setEditing(feed);
@@ -212,6 +259,26 @@ export default function History(props: HistoryProps) {
         ),
         title: `Diaper · ${DIAPER_LABELS[diaper.type]}`,
         details: [diaper.notes ?? ''],
+      };
+    }
+    if (entry.type === 'dose') {
+      const { dose } = entry;
+      return {
+        icon: <Ionicons name="medkit-outline" size={20} color={colors.moon} />,
+        title: dose.amount ? `${dose.medicine} · ${dose.amount}` : dose.medicine,
+        details: [dose.notes ?? ''],
+      };
+    }
+    if (entry.type === 'temp') {
+      const { temp } = entry;
+      return {
+        icon: <Ionicons name="thermometer-outline" size={20} color={colors.moon} />,
+        title: `Temperature · ${formatTemp(temp)}`,
+        details: [
+          temp.method ? TEMP_METHOD_LABELS[temp.method] : '',
+          isFeverRange(temp) ? 'At or above 100.4°F (38°C)' : '',
+          temp.notes ?? '',
+        ],
       };
     }
     const { feed } = entry;
@@ -296,12 +363,7 @@ export default function History(props: HistoryProps) {
 
         {entries.map((entry) => {
           const { icon, title, details } = describeEntry(entry);
-          const id =
-            entry.type === 'feed'
-              ? entry.feed.id
-              : entry.type === 'bottle'
-                ? entry.bottle.id
-                : entry.diaper.id;
+          const id = entryId(entry);
           // Nursing feeds and bottles get a "Night" label during the night hours
           const isFeeding =
             entry.type === 'bottle' || (entry.type === 'feed' && !isPump(entry.feed));
@@ -334,7 +396,10 @@ export default function History(props: HistoryProps) {
           );
         })}
 
-        <BackupSection data={{ feeds, bottles, diapers }} onRestore={props.onRestore} />
+        <BackupSection
+          data={{ feeds, bottles, diapers, medicines, doses, temps }}
+          onRestore={props.onRestore}
+        />
       </ScrollView>
 
       <Modal
@@ -389,6 +454,26 @@ export default function History(props: HistoryProps) {
           setEditingDiaper(null);
         }}
         onClose={() => setEditingDiaper(null)}
+      />
+      <DoseModal
+        visible={editingDose !== null}
+        editing={editingDose}
+        medicines={medicines}
+        onSave={(dose, medicine) => {
+          props.onSaveDose(dose, medicine);
+          setEditingDose(null);
+        }}
+        onClose={() => setEditingDose(null)}
+      />
+      <TempModal
+        visible={editingTemp !== null}
+        editing={editingTemp}
+        last={null}
+        onSave={(temp) => {
+          props.onSaveTemp(temp);
+          setEditingTemp(null);
+        }}
+        onClose={() => setEditingTemp(null)}
       />
     </>
   );

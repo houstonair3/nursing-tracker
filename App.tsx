@@ -5,12 +5,16 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import History from './History';
+import Health from './Health';
 import SettingsModal from './Settings';
 import DetailsFields from './DetailsFields';
 import { BottleModal, DiaperModal } from './LogModals';
 import {
   type Bottle,
   type Diaper,
+  type Dose,
+  type Medicine,
+  type Temperature,
   type Feed,
   type FeedKind,
   type Settings,
@@ -31,9 +35,11 @@ import {
   parseOunces,
   pickMessage,
   summarizeDay,
+  upsertById,
+  upsertMedicine,
 } from './helpers';
 
-type Tab = 'feed' | 'history';
+type Tab = 'feed' | 'history' | 'health';
 // The steps of recording a feed
 type Stage = 'idle' | 'feeding' | 'review';
 // What is being timed: one side, both sides, or nothing (paused)
@@ -79,6 +85,9 @@ const CURRENT_KEY = 'currentFeed';
 const BOTTLES_KEY = 'bottles';
 const DIAPERS_KEY = 'diapers';
 const SETTINGS_KEY = 'settings';
+const MEDICINES_KEY = 'medicines';
+const DOSES_KEY = 'doses';
+const TEMPS_KEY = 'temps';
 
 export default function App() {
   // Becomes true once the saved data has been read from the phone
@@ -91,6 +100,9 @@ export default function App() {
   const [logOpen, setLogOpen] = useState<'bottle' | 'diaper' | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [medicines, setMedicines] = useState<Medicine[]>([]);
+  const [doses, setDoses] = useState<Dose[]>([]);
+  const [temps, setTemps] = useState<Temperature[]>([]);
   // The quote or tip on the start screen
   const [message, setMessage] = useState(pickMessage);
   const [current, setCurrent] = useState<CurrentFeed>(EMPTY_FEED);
@@ -108,6 +120,12 @@ export default function App() {
       if (savedDiapers) setDiapers(JSON.parse(savedDiapers));
       const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
       if (savedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) });
+      const savedMedicines = await AsyncStorage.getItem(MEDICINES_KEY);
+      if (savedMedicines) setMedicines(JSON.parse(savedMedicines));
+      const savedDoses = await AsyncStorage.getItem(DOSES_KEY);
+      if (savedDoses) setDoses(JSON.parse(savedDoses));
+      const savedTemps = await AsyncStorage.getItem(TEMPS_KEY);
+      if (savedTemps) setTemps(JSON.parse(savedTemps));
 
       const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
       if (savedCurrent) {
@@ -172,6 +190,27 @@ export default function App() {
         ? diapers.map((item) => (item.id === diaper.id ? diaper : item))
         : [...diapers, diaper],
     );
+  }
+
+  function saveMedicines(next: Medicine[]) {
+    setMedicines(next);
+    AsyncStorage.setItem(MEDICINES_KEY, JSON.stringify(next));
+  }
+
+  function saveDoses(next: Dose[]) {
+    setDoses(next);
+    AsyncStorage.setItem(DOSES_KEY, JSON.stringify(next));
+  }
+
+  function saveTemps(next: Temperature[]) {
+    setTemps(next);
+    AsyncStorage.setItem(TEMPS_KEY, JSON.stringify(next));
+  }
+
+  // Saves a dose and remembers its medicine (with the hours between doses)
+  function upsertDose(dose: Dose, medicine: Medicine) {
+    saveDoses(upsertById(doses, dose));
+    saveMedicines(upsertMedicine(medicines, medicine));
   }
 
   // Changes some details of the feed in progress
@@ -517,12 +556,33 @@ export default function App() {
             onDeleteBottle={(id) => saveBottles(bottles.filter((item) => item.id !== id))}
             onSaveDiaper={upsertDiaper}
             onDeleteDiaper={(id) => saveDiapers(diapers.filter((item) => item.id !== id))}
+            medicines={medicines}
+            doses={doses}
+            temps={temps}
+            onSaveDose={upsertDose}
+            onDeleteDose={(id) => saveDoses(doses.filter((item) => item.id !== id))}
+            onSaveTemp={(temp) => saveTemps(upsertById(temps, temp))}
+            onDeleteTemp={(id) => saveTemps(temps.filter((item) => item.id !== id))}
             settings={settings}
             onRestore={(data) => {
               saveFeeds(data.feeds);
               saveBottles(data.bottles);
               saveDiapers(data.diapers);
+              saveMedicines(data.medicines);
+              saveDoses(data.doses);
+              saveTemps(data.temps);
             }}
+          />
+        )}
+
+        {tab === 'health' && (
+          <Health
+            medicines={medicines}
+            doses={doses}
+            temps={temps}
+            now={now}
+            onSaveDose={upsertDose}
+            onSaveTemp={(temp) => saveTemps(upsertById(temps, temp))}
           />
         )}
       </View>
@@ -543,6 +603,14 @@ export default function App() {
             color={tab === 'history' ? colors.accent : colors.textSoft}
           />
           <Text style={[styles.tabLabel, tab === 'history' && styles.tabLabelActive]}>History</Text>
+        </Pressable>
+        <Pressable onPress={() => setTab('health')} style={styles.tabButton}>
+          <Ionicons
+            name="medkit-outline"
+            size={24}
+            color={tab === 'health' ? colors.accent : colors.textSoft}
+          />
+          <Text style={[styles.tabLabel, tab === 'health' && styles.tabLabelActive]}>Health</Text>
         </Pressable>
       </View>
 

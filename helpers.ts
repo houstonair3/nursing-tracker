@@ -284,3 +284,76 @@ export function formatMinutes(minutes: number) {
 export function describeNight(settings: Settings) {
   return `${formatMinutes(settings.nightStart)} to ${formatMinutes(settings.nightEnd)}`;
 }
+
+// A medicine mom has logged before, remembered so it can be picked again
+export type Medicine = {
+  name: string;
+  intervalHours?: number; // hours between doses, set by mom from the label or her doctor
+};
+
+// One dose of medicine given
+export type Dose = {
+  id: string;
+  time: number;
+  medicine: string; // the medicine's name
+  amount?: string; // free text, like "2.5 mL"
+  notes?: string;
+};
+
+export type TempUnit = 'F' | 'C';
+export type TempMethod = 'rectal' | 'armpit' | 'ear' | 'forehead' | 'mouth';
+
+// One temperature reading
+export type Temperature = {
+  id: string;
+  time: number;
+  value: number;
+  unit: TempUnit;
+  method?: TempMethod;
+  notes?: string;
+};
+
+export const TEMP_METHOD_LABELS: Record<TempMethod, string> = {
+  rectal: 'Rectal',
+  armpit: 'Armpit',
+  ear: 'Ear',
+  forehead: 'Forehead',
+  mouth: 'Mouth',
+};
+
+export const TEMP_UNIT_LABELS: Record<TempUnit, string> = { F: '°F', C: '°C' };
+
+// "100.4°F"
+export function formatTemp(temp: Temperature) {
+  return `${temp.value}${TEMP_UNIT_LABELS[temp.unit]}`;
+}
+
+// True at or above 100.4°F (38°C), the AAP's fever cutoff
+export function isFeverRange(temp: Temperature) {
+  return temp.unit === 'F' ? temp.value >= 100.4 : temp.value >= 38;
+}
+
+// Reads a typed temperature like "100.4" or "38,2". Returns undefined if it isn't a number.
+export function parseTemp(text: string) {
+  const value = Number(text.replace(',', '.').trim());
+  if (text.trim() === '' || !Number.isFinite(value) || value <= 0) return undefined;
+  return Math.round(value * 10) / 10;
+}
+
+// Adds an item to a list, or replaces the one with the same id
+export function upsertById<T extends { id: string }>(list: T[], item: T) {
+  return list.some((existing) => existing.id === item.id)
+    ? list.map((existing) => (existing.id === item.id ? item : existing))
+    : [...list, item];
+}
+
+// Adds a medicine to the remembered list, or updates it (matched by name, any capitalization)
+export function upsertMedicine(list: Medicine[], medicine: Medicine) {
+  const key = medicine.name.toLowerCase();
+  return list.some((existing) => existing.name.toLowerCase() === key)
+    ? // Keep the name as first typed, and update the hours between doses
+      list.map((existing) =>
+        existing.name.toLowerCase() === key ? { ...medicine, name: existing.name } : existing,
+      )
+    : [...list, medicine];
+}
