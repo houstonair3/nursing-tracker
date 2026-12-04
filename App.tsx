@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import History from './History';
+import SettingsModal from './Settings';
 import DetailsFields from './DetailsFields';
 import { BottleModal, DiaperModal } from './LogModals';
 import {
@@ -12,7 +13,9 @@ import {
   type Diaper,
   type Feed,
   type FeedKind,
+  type Settings,
   type Side,
+  DEFAULT_SETTINGS,
   PUMP_MODES,
   describeDurations,
   describeModes,
@@ -75,6 +78,7 @@ const STORAGE_KEY = 'feeds';
 const CURRENT_KEY = 'currentFeed';
 const BOTTLES_KEY = 'bottles';
 const DIAPERS_KEY = 'diapers';
+const SETTINGS_KEY = 'settings';
 
 export default function App() {
   // Becomes true once the saved data has been read from the phone
@@ -85,6 +89,8 @@ export default function App() {
   const [diapers, setDiapers] = useState<Diaper[]>([]);
   // Which quick-log box is open on the start screen
   const [logOpen, setLogOpen] = useState<'bottle' | 'diaper' | null>(null);
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // The quote or tip on the start screen
   const [message, setMessage] = useState(pickMessage);
   const [current, setCurrent] = useState<CurrentFeed>(EMPTY_FEED);
@@ -100,6 +106,8 @@ export default function App() {
       if (savedBottles) setBottles(JSON.parse(savedBottles));
       const savedDiapers = await AsyncStorage.getItem(DIAPERS_KEY);
       if (savedDiapers) setDiapers(JSON.parse(savedDiapers));
+      const savedSettings = await AsyncStorage.getItem(SETTINGS_KEY);
+      if (savedSettings) setSettings({ ...DEFAULT_SETTINGS, ...JSON.parse(savedSettings) });
 
       const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
       if (savedCurrent) {
@@ -135,6 +143,11 @@ export default function App() {
   function saveBottles(next: Bottle[]) {
     setBottles(next);
     AsyncStorage.setItem(BOTTLES_KEY, JSON.stringify(next));
+  }
+
+  function saveSettings(next: Settings) {
+    setSettings(next);
+    AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
   }
 
   function saveDiapers(next: Diaper[]) {
@@ -296,7 +309,7 @@ export default function App() {
   // The side to start on next: the one the last nursing feed ended on
   const startSide = lastNursing ? endSide(lastNursing) : undefined;
   // Today's totals
-  const today = summarizeDay(feeds, bottles, diapers, new Date(now));
+  const today = summarizeDay(feeds, bottles, diapers, new Date(now), settings);
   const isTip = message.startsWith('Tip: ');
   const modeSummary = describeModes(current.modeMs);
 
@@ -307,6 +320,14 @@ export default function App() {
       <View style={styles.screen}>
         {tab === 'feed' && stage === 'idle' && (
           <View style={styles.centered}>
+            <Pressable
+              onPress={() => setSettingsOpen(true)}
+              style={styles.settingsButton}
+              hitSlop={12}
+            >
+              <Ionicons name="settings-outline" size={24} color={colors.textSoft} />
+            </Pressable>
+
             <View style={styles.lastFeed}>
               <Text style={styles.lastFeedLabel}>Last feeding:</Text>
               <Text style={styles.lastFeedTime}>{lastFeedText}</Text>
@@ -496,6 +517,7 @@ export default function App() {
             onDeleteBottle={(id) => saveBottles(bottles.filter((item) => item.id !== id))}
             onSaveDiaper={upsertDiaper}
             onDeleteDiaper={(id) => saveDiapers(diapers.filter((item) => item.id !== id))}
+            settings={settings}
             onRestore={(data) => {
               saveFeeds(data.feeds);
               saveBottles(data.bottles);
@@ -524,6 +546,15 @@ export default function App() {
         </Pressable>
       </View>
 
+      <SettingsModal
+        visible={settingsOpen}
+        settings={settings}
+        onSave={(next) => {
+          saveSettings(next);
+          setSettingsOpen(false);
+        }}
+        onClose={() => setSettingsOpen(false)}
+      />
       <BottleModal
         visible={logOpen === 'bottle'}
         editing={null}
@@ -587,6 +618,7 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: colors.background },
   screen: { flex: 1 },
   centered: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  settingsButton: { position: 'absolute', top: 60, right: 24 },
 
   // Start screen
   lastFeed: { alignItems: 'center', marginBottom: 24 },

@@ -4,11 +4,14 @@ import {
   type Diaper,
   type Feed,
   type MilkType,
+  type Settings,
   MILK_LABELS,
   dayKey,
+  describeNight,
   feedTotal,
   formatDate,
   formatDuration,
+  isNight,
   isPump,
 } from './helpers';
 
@@ -26,6 +29,7 @@ type DayStats = {
   date: Date;
   nursing: number; // number of nursing feeds
   bottles: number;
+  nightFeeds: number; // nursing feeds and bottles during the night hours
   nursingMs: number;
   fedOunces: number; // ounces entered on nursing feeds plus bottle ounces
   pumps: number;
@@ -35,7 +39,13 @@ type DayStats = {
   dirty: number;
 };
 
-function statsForDay(date: Date, feeds: Feed[], bottles: Bottle[], diapers: Diaper[]): DayStats {
+function statsForDay(
+  date: Date,
+  feeds: Feed[],
+  bottles: Bottle[],
+  diapers: Diaper[],
+  settings: Settings,
+): DayStats {
   const key = dayKey(date);
   const onDay = (time: number) => dayKey(new Date(time)) === key;
   const sideOunces = (feed: Feed) => (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0);
@@ -49,6 +59,9 @@ function statsForDay(date: Date, feeds: Feed[], bottles: Bottle[], diapers: Diap
     date,
     nursing: nursing.length,
     bottles: dayBottles.length,
+    nightFeeds:
+      nursing.filter((feed) => isNight(feed.startTime, settings)).length +
+      dayBottles.filter((bottle) => isNight(bottle.time, settings)).length,
     nursingMs: nursing.reduce((sum, feed) => sum + feedTotal(feed), 0),
     fedOunces:
       nursing.reduce((sum, feed) => sum + sideOunces(feed), 0) +
@@ -70,7 +83,8 @@ function describeDay(day: DayStats) {
     const kinds: string[] = [];
     if (day.nursing > 0) kinds.push(`${day.nursing} nursing`);
     if (day.bottles > 0) kinds.push(plural(day.bottles, 'bottle'));
-    parts.push(`${plural(feedCount, 'feed')} (${kinds.join(', ')})`);
+    const night = day.nightFeeds > 0 ? `; ${day.nightFeeds} at night` : '';
+    parts.push(`${plural(feedCount, 'feed')} (${kinds.join(', ')}${night})`);
   }
   if (day.nursingMs > 0) parts.push(`${formatDuration(day.nursingMs)} nursing`);
   if (day.fedOunces > 0) parts.push(`${round1(day.fedOunces)} oz fed`);
@@ -90,13 +104,14 @@ export function buildReport(
   bottles: Bottle[],
   diapers: Diaper[],
   days: number,
+  settings: Settings,
   today = new Date(),
 ) {
   // One entry per day, oldest first
   const stats: DayStats[] = [];
   for (let back = days - 1; back >= 0; back--) {
     const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - back);
-    stats.push(statsForDay(date, feeds, bottles, diapers));
+    stats.push(statsForDay(date, feeds, bottles, diapers, settings));
   }
 
   // Averages only count days with something logged, so days before you started
@@ -127,6 +142,10 @@ export function buildReport(
     `- Feeds: ${perDay((day) => day.nursing + day.bottles)} per day ` +
       `(nursing ${perDay((day) => day.nursing)}, bottles ${perDay((day) => day.bottles)})`,
   );
+  lines.push(
+    `- Night feeds: ${perDay((day) => day.nightFeeds)} per day ` +
+      `(day ${perDay((day) => day.nursing + day.bottles - day.nightFeeds)})`,
+  );
   const nursingAverage = total((day) => day.nursingMs) / trackedDays;
   lines.push(
     `- Nursing time: ${nursingAverage > 0 ? `${formatDuration(nursingAverage)} per day` : 'none'}`,
@@ -143,6 +162,8 @@ export function buildReport(
     lines.push('');
     lines.push(`Bottles in this period: ${milkParts.join(', ')}`);
   }
+  lines.push('');
+  lines.push(`Night hours: ${describeNight(settings)}`);
   lines.push('');
   lines.push('Day by day');
   // Most recent day first

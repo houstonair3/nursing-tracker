@@ -1,15 +1,5 @@
 import { useState } from 'react';
-import {
-  Alert,
-  Modal,
-  Pressable,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { Alert, Modal, Pressable, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import DetailsFields from './DetailsFields';
@@ -20,6 +10,7 @@ import {
   type Bottle,
   type Diaper,
   type Feed,
+  type Settings,
   DIAPER_LABELS,
   MILK_LABELS,
   dayKey,
@@ -29,6 +20,7 @@ import {
   feedTotal,
   formatClock,
   formatDuration,
+  isNight,
   isPump,
   parseOunces,
   summarizeDay,
@@ -68,10 +60,11 @@ type HistoryProps = {
   onSaveDiaper: (diaper: Diaper) => void;
   onDeleteDiaper: (id: string) => void;
   onRestore: (data: AppData) => void;
+  settings: Settings;
 };
 
 export default function History(props: HistoryProps) {
-  const { feeds, bottles, diapers } = props;
+  const { feeds, bottles, diapers, settings } = props;
   const today = new Date();
   // The month being shown (stored as the first day of that month)
   const [month, setMonth] = useState(new Date(today.getFullYear(), today.getMonth(), 1));
@@ -121,10 +114,11 @@ export default function History(props: HistoryProps) {
   ].sort((a, b) => a.time - b.time);
 
   // The line under the day title, like "6 feeds · 1h 42m nursing · 12 oz fed · 5 diapers"
-  const totals = summarizeDay(feeds, bottles, diapers, selected);
+  const totals = summarizeDay(feeds, bottles, diapers, selected, settings);
   const parts: string[] = [];
   if (totals.feedCount > 0) {
-    parts.push(`${totals.feedCount} ${totals.feedCount === 1 ? 'feed' : 'feeds'}`);
+    const night = totals.nightFeedCount > 0 ? ` (${totals.nightFeedCount} at night)` : '';
+    parts.push(`${totals.feedCount} ${totals.feedCount === 1 ? 'feed' : 'feeds'}${night}`);
   }
   if (totals.nursingMs > 0) parts.push(`${formatDuration(totals.nursingMs)} nursing`);
   if (totals.fedOunces > 0) parts.push(`${totals.fedOunces} oz fed`);
@@ -142,7 +136,7 @@ export default function History(props: HistoryProps) {
 
   // Opens the phone's share sheet with a text summary of the last few days
   function shareReport(days: number) {
-    const message = buildReport(feeds, bottles, diapers, days);
+    const message = buildReport(feeds, bottles, diapers, days, settings);
     Share.share({ message }).catch(() => {});
   }
 
@@ -308,13 +302,20 @@ export default function History(props: HistoryProps) {
               : entry.type === 'bottle'
                 ? entry.bottle.id
                 : entry.diaper.id;
+          // Nursing feeds and bottles get a "Night" label during the night hours
+          const isFeeding =
+            entry.type === 'bottle' || (entry.type === 'feed' && !isPump(entry.feed));
+          const nightFeed = isFeeding && isNight(entry.time, settings);
           return (
             <Pressable
               key={`${entry.type}-${id}`}
               style={styles.entryRow}
               onPress={() => openEntry(entry)}
             >
-              <Text style={styles.entryTime}>{formatClock(entry.time)}</Text>
+              <View style={styles.entryTimeBox}>
+                <Text style={styles.entryTime}>{formatClock(entry.time)}</Text>
+                {nightFeed && <Text style={styles.nightTag}>Night</Text>}
+              </View>
               <View style={styles.entryIcon}>{icon}</View>
               <View style={styles.entryBody}>
                 <Text style={styles.entryTitle}>{title}</Text>
@@ -374,7 +375,7 @@ export default function History(props: HistoryProps) {
       <BottleModal
         visible={editingBottle !== null}
         editing={editingBottle}
-        onSave={(bottle: Bottle) => {
+        onSave={(bottle) => {
           props.onSaveBottle(bottle);
           setEditingBottle(null);
         }}
@@ -383,7 +384,7 @@ export default function History(props: HistoryProps) {
       <DiaperModal
         visible={editingDiaper !== null}
         editing={editingDiaper}
-        onSave={(diaper: Diaper) => {
+        onSave={(diaper) => {
           props.onSaveDiaper(diaper);
           setEditingDiaper(null);
         }}
@@ -454,7 +455,9 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: colors.card,
   },
-  entryTime: { color: colors.text, fontSize: 15, width: 76 },
+  entryTimeBox: { width: 76 },
+  entryTime: { color: colors.text, fontSize: 15 },
+  nightTag: { color: colors.moon, fontSize: 12, marginTop: 2 },
   entryIcon: { width: 28, paddingTop: 1 },
   entryBody: { flex: 1, marginRight: 12 },
   entryTitle: { color: colors.text, fontSize: 16 },

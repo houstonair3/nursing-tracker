@@ -218,7 +218,13 @@ function round(amount: number) {
 
 // Totals for one day. Feeds are nursing feeds plus bottles. Pumping is counted
 // separately, because pumped milk isn't milk the baby drank.
-export function summarizeDay(feeds: Feed[], bottles: Bottle[], diapers: Diaper[], date: Date) {
+export function summarizeDay(
+  feeds: Feed[],
+  bottles: Bottle[],
+  diapers: Diaper[],
+  date: Date,
+  settings: Settings = DEFAULT_SETTINGS,
+) {
   const key = dayKey(date);
   const onDay = (time: number) => dayKey(new Date(time)) === key;
 
@@ -231,6 +237,10 @@ export function summarizeDay(feeds: Feed[], bottles: Bottle[], diapers: Diaper[]
 
   return {
     feedCount: nursing.length + dayBottles.length,
+    // Feeds (nursing or bottle) that started during the night hours
+    nightFeedCount:
+      nursing.filter((feed) => isNight(feed.startTime, settings)).length +
+      dayBottles.filter((bottle) => isNight(bottle.time, settings)).length,
     nursingMs: nursing.reduce((sum, feed) => sum + feedTotal(feed), 0),
     fedOunces: round(
       nursing.reduce((sum, feed) => sum + sideOunces(feed), 0) +
@@ -240,4 +250,37 @@ export function summarizeDay(feeds: Feed[], bottles: Bottle[], diapers: Diaper[]
     pumpedOunces: round(pumping.reduce((sum, feed) => sum + sideOunces(feed), 0)),
     diaperCount: dayDiapers.length,
   };
+}
+
+// App settings the user can change
+export type Settings = {
+  nightStart: number; // when night begins, in minutes after midnight (19 * 60 = 7:00 PM)
+  nightEnd: number; // when night ends, in minutes after midnight (7 * 60 = 7:00 AM)
+};
+
+export const DEFAULT_SETTINGS: Settings = { nightStart: 19 * 60, nightEnd: 7 * 60 };
+
+// True if a timestamp falls inside the night hours. Night usually runs past
+// midnight (7 PM to 7 AM), so that case is handled separately.
+export function isNight(time: number, settings: Settings) {
+  const date = new Date(time);
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  const { nightStart, nightEnd } = settings;
+  if (nightStart === nightEnd) return false;
+  if (nightStart > nightEnd) return minutes >= nightStart || minutes < nightEnd;
+  return minutes >= nightStart && minutes < nightEnd;
+}
+
+// Turns minutes after midnight into "7:00 PM"
+export function formatMinutes(minutes: number) {
+  const hours = Math.floor(minutes / 60) % 24;
+  const mins = minutes % 60;
+  const suffix = hours < 12 ? 'AM' : 'PM';
+  const shown = hours % 12 === 0 ? 12 : hours % 12;
+  return `${shown}:${String(mins).padStart(2, '0')} ${suffix}`;
+}
+
+// "7:00 PM to 7:00 AM"
+export function describeNight(settings: Settings) {
+  return `${formatMinutes(settings.nightStart)} to ${formatMinutes(settings.nightEnd)}`;
 }
