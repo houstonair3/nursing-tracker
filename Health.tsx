@@ -3,10 +3,16 @@ import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-na
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from './theme';
 import { DoseModal, TempModal } from './HealthModals';
+import GrowthSection from './GrowthSection';
+import VisitsSection from './VisitsSection';
 import {
   type Dose,
+  type GrowthEntry,
   type Medicine,
+  type Settings,
   type Temperature,
+  type VaccineEntry,
+  type VisitRecord,
   TEMP_METHOD_LABELS,
   formatAgo,
   formatClock,
@@ -27,7 +33,21 @@ type HealthProps = {
   now: number;
   onSaveDose: (dose: Dose, medicine: Medicine) => void;
   onSaveTemp: (temp: Temperature) => void;
+  growth: GrowthEntry[];
+  vaccines: VaccineEntry[];
+  onSaveGrowth: (entry: GrowthEntry) => void;
+  onDeleteGrowth: (id: string) => void;
+  onSaveVaccine: (entry: VaccineEntry) => void;
+  onDeleteVaccine: (id: string) => void;
+  visits: Record<string, VisitRecord>;
+  onSaveVisit: (id: string, record: VisitRecord) => void;
+  settings: Settings;
+  onSaveSettings: (settings: Settings) => void;
 };
+
+// The three parts of the Health tab
+const VIEWS = { sick: 'Sick care', growth: 'Growth', visits: 'Visits' };
+type View_ = keyof typeof VIEWS;
 
 // "Today at 2:15 PM" or "Thu, Dec 3 at 2:15 PM"
 function describeWhen(time: number, now: number) {
@@ -35,14 +55,9 @@ function describeWhen(time: number, now: number) {
   return `${sameDay ? 'Today' : formatDate(time)} at ${formatClock(time)}`;
 }
 
-export default function Health({
-  medicines,
-  doses,
-  temps,
-  now,
-  onSaveDose,
-  onSaveTemp,
-}: HealthProps) {
+export default function Health(props: HealthProps) {
+  const { medicines, doses, temps, now, onSaveDose, onSaveTemp } = props;
+  const [view, setView] = useState<View_>('sick');
   // Which form is open. For a dose, `preset` is the medicine whose button was tapped.
   const [doseOpen, setDoseOpen] = useState(false);
   const [preset, setPreset] = useState<string | undefined>(undefined);
@@ -70,114 +85,158 @@ export default function Health({
 
   return (
     <>
-      <ScrollView contentContainerStyle={styles.page}>
+      <ScrollView
+        contentContainerStyle={styles.page}
+        keyboardShouldPersistTaps="handled"
+        automaticallyAdjustKeyboardInsets
+      >
         <Text style={styles.pageTitle}>Health</Text>
 
-        {/* Medicines */}
-        <View style={styles.sectionHeader}>
-          <Text style={styles.sectionTitle}>Medicines</Text>
-          <Pressable onPress={() => openDose()} style={styles.addButton} hitSlop={8}>
-            <Ionicons name="add" size={18} color={colors.accent} />
-            <Text style={styles.addLabel}>Log a dose</Text>
-          </Pressable>
+        <View style={styles.switcher}>
+          {(Object.keys(VIEWS) as View_[]).map((key) => (
+            <Pressable
+              key={key}
+              onPress={() => setView(key)}
+              style={[styles.switchButton, view === key && styles.switchActive]}
+            >
+              <Text style={[styles.switchLabel, view === key && styles.switchLabelActive]}>
+                {VIEWS[key]}
+              </Text>
+            </Pressable>
+          ))}
         </View>
 
-        {medicineCards.length === 0 && (
-          <Text style={styles.empty}>
-            Nothing logged yet. Tap "Log a dose" the first time you give a medicine, and it will
-            show here with how long ago it was given.
-          </Text>
+        {view === 'growth' && (
+          <GrowthSection
+            growth={props.growth}
+            vaccines={props.vaccines}
+            now={now}
+            onSaveGrowth={props.onSaveGrowth}
+            onDeleteGrowth={props.onDeleteGrowth}
+            onSaveVaccine={props.onSaveVaccine}
+            onDeleteVaccine={props.onDeleteVaccine}
+          />
         )}
 
-        {medicineCards.map(({ medicine, last }) => {
-          // When the interval mom set has passed since the last dose
-          const nextTime =
-            last && medicine.intervalHours !== undefined
-              ? last.time + medicine.intervalHours * 60 * 60 * 1000
-              : null;
-          return (
-            <View key={medicine.name} style={styles.card}>
-              <View style={styles.cardTop}>
-                <Ionicons name="medkit-outline" size={20} color={colors.moon} />
-                <Text style={styles.cardTitle}>{medicine.name}</Text>
-              </View>
-              {last ? (
-                <>
-                  <Text style={styles.cardMain}>Last given {formatAgo(now - last.time)}</Text>
-                  <Text style={styles.cardDetail}>
-                    {describeWhen(last.time, now)}
-                    {last.amount ? ` · ${last.amount}` : ''}
-                  </Text>
-                </>
-              ) : (
-                <Text style={styles.cardDetail}>No doses logged</Text>
-              )}
-              {nextTime !== null && (
-                <Text style={styles.cardNext}>
-                  {nextTime > now
-                    ? `Your ${medicine.intervalHours}-hour interval ends at ${formatClock(nextTime)}`
-                    : `Your ${medicine.intervalHours}-hour interval has passed`}
-                </Text>
-              )}
-              <Pressable onPress={() => openDose(medicine.name)} style={styles.cardButton}>
-                <Text style={styles.cardButtonLabel}>Log {medicine.name} dose</Text>
+        {view === 'visits' && (
+          <VisitsSection
+            settings={props.settings}
+            onSaveSettings={props.onSaveSettings}
+            visits={props.visits}
+            onSaveVisit={props.onSaveVisit}
+            now={now}
+          />
+        )}
+
+        {view === 'sick' && (
+          <>
+            {/* Medicines */}
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>Medicines</Text>
+              <Pressable onPress={() => openDose()} style={styles.addButton} hitSlop={8}>
+                <Ionicons name="add" size={18} color={colors.accent} />
+                <Text style={styles.addLabel}>Log a dose</Text>
               </Pressable>
             </View>
-          );
-        })}
 
-        {/* Temperature */}
-        <View style={[styles.sectionHeader, { marginTop: 28 }]}>
-          <Text style={styles.sectionTitle}>Temperature</Text>
-          <Pressable onPress={() => setTempOpen(true)} style={styles.addButton} hitSlop={8}>
-            <Ionicons name="add" size={18} color={colors.accent} />
-            <Text style={styles.addLabel}>Log temperature</Text>
-          </Pressable>
-        </View>
+            {medicineCards.length === 0 && (
+              <Text style={styles.empty}>
+                Nothing logged yet. Tap "Log a dose" the first time you give a medicine, and it will
+                show here with how long ago it was given.
+              </Text>
+            )}
 
-        {latestTemp === null ? (
-          <Text style={styles.empty}>No temperatures logged yet.</Text>
-        ) : (
-          <View style={styles.card}>
-            <Text style={styles.tempBig}>{formatTemp(latestTemp)}</Text>
-            <Text style={styles.cardDetail}>
-              {formatAgo(now - latestTemp.time)} · {describeWhen(latestTemp.time, now)}
-              {latestTemp.method ? ` · ${TEMP_METHOD_LABELS[latestTemp.method]}` : ''}
-            </Text>
-          </View>
-        )}
+            {medicineCards.map(({ medicine, last }) => {
+              // When the interval mom set has passed since the last dose
+              const nextTime =
+                last && medicine.intervalHours !== undefined
+                  ? last.time + medicine.intervalHours * 60 * 60 * 1000
+                  : null;
+              return (
+                <View key={medicine.name} style={styles.card}>
+                  <View style={styles.cardTop}>
+                    <Ionicons name="medkit-outline" size={20} color={colors.moon} />
+                    <Text style={styles.cardTitle}>{medicine.name}</Text>
+                  </View>
+                  {last ? (
+                    <>
+                      <Text style={styles.cardMain}>Last given {formatAgo(now - last.time)}</Text>
+                      <Text style={styles.cardDetail}>
+                        {describeWhen(last.time, now)}
+                        {last.amount ? ` · ${last.amount}` : ''}
+                      </Text>
+                    </>
+                  ) : (
+                    <Text style={styles.cardDetail}>No doses logged</Text>
+                  )}
+                  {nextTime !== null && (
+                    <Text style={styles.cardNext}>
+                      {nextTime > now
+                        ? `Your ${medicine.intervalHours}-hour interval ends at ${formatClock(nextTime)}`
+                        : `Your ${medicine.intervalHours}-hour interval has passed`}
+                    </Text>
+                  )}
+                  <Pressable onPress={() => openDose(medicine.name)} style={styles.cardButton}>
+                    <Text style={styles.cardButtonLabel}>Log {medicine.name} dose</Text>
+                  </Pressable>
+                </View>
+              );
+            })}
 
-        {latestTemp !== null && isFeverRange(latestTemp) && (
-          <View style={styles.notice}>
-            <Ionicons name="information-circle-outline" size={20} color={colors.moon} />
-            <Text style={styles.noticeText}>
-              The AAP considers 100.4°F (38°C) or higher a fever. If your baby is 3 months or
-              younger, call your pediatrician right away.
-            </Text>
-          </View>
-        )}
+            {/* Temperature */}
+            <View style={[styles.sectionHeader, { marginTop: 28 }]}>
+              <Text style={styles.sectionTitle}>Temperature</Text>
+              <Pressable onPress={() => setTempOpen(true)} style={styles.addButton} hitSlop={8}>
+                <Ionicons name="add" size={18} color={colors.accent} />
+                <Text style={styles.addLabel}>Log temperature</Text>
+              </Pressable>
+            </View>
 
-        {recentTemps.length > 1 && (
-          <>
-            <Text style={styles.listTitle}>Recent readings</Text>
-            {recentTemps.map((temp) => (
-              <View key={temp.id} style={styles.tempRow}>
-                <Text style={styles.tempWhen}>{describeWhen(temp.time, now)}</Text>
-                <Text style={[styles.tempValue, isFeverRange(temp) && styles.tempHigh]}>
-                  {formatTemp(temp)}
+            {latestTemp === null ? (
+              <Text style={styles.empty}>No temperatures logged yet.</Text>
+            ) : (
+              <View style={styles.card}>
+                <Text style={styles.tempBig}>{formatTemp(latestTemp)}</Text>
+                <Text style={styles.cardDetail}>
+                  {formatAgo(now - latestTemp.time)} · {describeWhen(latestTemp.time, now)}
+                  {latestTemp.method ? ` · ${TEMP_METHOD_LABELS[latestTemp.method]}` : ''}
                 </Text>
               </View>
-            ))}
+            )}
+
+            {latestTemp !== null && isFeverRange(latestTemp) && (
+              <View style={styles.notice}>
+                <Ionicons name="information-circle-outline" size={20} color={colors.moon} />
+                <Text style={styles.noticeText}>
+                  The AAP considers 100.4°F (38°C) or higher a fever. If your baby is 3 months or
+                  younger, call your pediatrician right away.
+                </Text>
+              </View>
+            )}
+
+            {recentTemps.length > 1 && (
+              <>
+                <Text style={styles.listTitle}>Recent readings</Text>
+                {recentTemps.map((temp) => (
+                  <View key={temp.id} style={styles.tempRow}>
+                    <Text style={styles.tempWhen}>{describeWhen(temp.time, now)}</Text>
+                    <Text style={[styles.tempValue, isFeverRange(temp) && styles.tempHigh]}>
+                      {formatTemp(temp)}
+                    </Text>
+                  </View>
+                ))}
+              </>
+            )}
+
+            <Pressable onPress={() => Linking.openURL(FEVER_URL)} style={styles.link} hitSlop={8}>
+              <Text style={styles.linkText}>Fever in babies: when to call the doctor (AAP)</Text>
+              <Ionicons name="open-outline" size={16} color={colors.textSoft} />
+            </Pressable>
+            <Text style={styles.footnote}>
+              To edit or delete a dose or reading, find it in History.
+            </Text>
           </>
         )}
-
-        <Pressable onPress={() => Linking.openURL(FEVER_URL)} style={styles.link} hitSlop={8}>
-          <Text style={styles.linkText}>Fever in babies: when to call the doctor (AAP)</Text>
-          <Ionicons name="open-outline" size={16} color={colors.textSoft} />
-        </Pressable>
-        <Text style={styles.footnote}>
-          To edit or delete a dose or reading, find it in History.
-        </Text>
       </ScrollView>
 
       <DoseModal
@@ -208,6 +267,17 @@ export default function Health({
 const styles = StyleSheet.create({
   page: { paddingHorizontal: 20, paddingTop: 64, paddingBottom: 32 },
   pageTitle: { color: colors.text, fontSize: 26, fontWeight: '600', marginBottom: 16 },
+  switcher: {
+    flexDirection: 'row',
+    backgroundColor: colors.card,
+    borderRadius: 12,
+    padding: 4,
+    marginBottom: 20,
+  },
+  switchButton: { flex: 1, paddingVertical: 8, borderRadius: 9, alignItems: 'center' },
+  switchActive: { backgroundColor: colors.surface },
+  switchLabel: { color: colors.textSoft, fontSize: 14 },
+  switchLabelActive: { color: colors.text, fontWeight: '600' },
   sectionHeader: {
     flexDirection: 'row',
     alignItems: 'center',

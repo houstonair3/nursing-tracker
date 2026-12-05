@@ -13,7 +13,6 @@ import {
   type Dose,
   type Feed,
   type Medicine,
-  type MilkBag,
   type Settings,
   type Temperature,
   DIAPER_LABELS,
@@ -81,7 +80,7 @@ type HistoryProps = {
   medicines: Medicine[];
   doses: Dose[];
   temps: Temperature[];
-  bags: MilkBag[]; // only needed so backups include the milk stash
+  backupData: AppData; // everything the app stores, for the Back up button
   onSaveDose: (dose: Dose, medicine: Medicine) => void;
   onDeleteDose: (id: string) => void;
   onSaveTemp: (temp: Temperature) => void;
@@ -179,7 +178,17 @@ export default function History(props: HistoryProps) {
 
   // Opens the phone's share sheet with a text summary of the last few days
   function shareReport(days: number) {
-    const message = buildReport(feeds, bottles, diapers, days, settings, doses, temps);
+    const message = buildReport(
+      feeds,
+      bottles,
+      diapers,
+      days,
+      settings,
+      doses,
+      temps,
+      props.backupData.growth,
+      props.backupData.vaccines,
+    );
     Share.share({ message }).catch(() => {});
   }
 
@@ -398,10 +407,7 @@ export default function History(props: HistoryProps) {
           );
         })}
 
-        <BackupSection
-          data={{ feeds, bottles, diapers, medicines, doses, temps, bags: props.bags }}
-          onRestore={props.onRestore}
-        />
+        <BackupSection data={props.backupData} onRestore={props.onRestore} />
       </ScrollView>
 
       <Modal

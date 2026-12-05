@@ -8,8 +8,13 @@ import {
   type Dose,
   type Feed,
   type Medicine,
+  type GrowthEntry,
   type MilkBag,
+  type Settings,
   type Temperature,
+  type VaccineEntry,
+  type VisitRecord,
+  DEFAULT_SETTINGS,
   migrateFeed,
   upsertMedicine,
 } from './helpers';
@@ -23,6 +28,10 @@ export type AppData = {
   doses: Dose[];
   temps: Temperature[];
   bags: MilkBag[];
+  growth: GrowthEntry[];
+  vaccines: VaccineEntry[];
+  visits: Record<string, VisitRecord>;
+  settings: Settings;
 };
 
 // How many entries are in the data (medicines are a list of names, so not counted)
@@ -33,7 +42,9 @@ function countEntries(data: AppData) {
     data.diapers.length +
     data.doses.length +
     data.temps.length +
-    data.bags.length
+    data.bags.length +
+    data.growth.length +
+    data.vaccines.length
   );
 }
 
@@ -59,6 +70,10 @@ function readBackup(text: string): AppData | null {
       doses: Array.isArray(parsed.doses) ? parsed.doses : [],
       temps: Array.isArray(parsed.temps) ? parsed.temps : [],
       bags: Array.isArray(parsed.bags) ? parsed.bags : [],
+      growth: Array.isArray(parsed.growth) ? parsed.growth : [],
+      vaccines: Array.isArray(parsed.vaccines) ? parsed.vaccines : [],
+      visits: parsed.visits && typeof parsed.visits === 'object' ? parsed.visits : {},
+      settings: { ...DEFAULT_SETTINGS, ...(parsed.settings ?? {}) },
     };
   } catch {
     return null;
@@ -137,6 +152,16 @@ export default function BackupSection({ data, onRestore }: BackupSectionProps) {
             doses: mergeById(data.doses, backup.doses),
             temps: mergeById(data.temps, backup.temps),
             bags: mergeById(data.bags, backup.bags),
+            growth: mergeById(data.growth, backup.growth),
+            vaccines: mergeById(data.vaccines, backup.vaccines),
+            // Visit notes on this phone win; add any the phone doesn't have
+            visits: { ...backup.visits, ...data.visits },
+            // Keep this phone's settings, but fill in the birthday and name if they're missing
+            settings: {
+              ...data.settings,
+              birthday: data.settings.birthday ?? backup.settings.birthday,
+              babyName: data.settings.babyName ?? backup.settings.babyName,
+            },
           }),
       },
       {

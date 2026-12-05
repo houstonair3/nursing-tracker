@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { colors } from './theme';
 import {
   type Bottle,
@@ -8,6 +9,7 @@ import {
   type MilkType,
   DIAPER_LABELS,
   MILK_LABELS,
+  formatDayLabel,
   newId,
   parseOunces,
 } from './helpers';
@@ -87,6 +89,39 @@ export function NotesField(props: { value: string; onChange: (text: string) => v
         placeholderTextColor={colors.textFaint}
       />
     </>
+  );
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+
+// A day with arrows on each side, like  <  Thu, Dec 4  >. It can't go past today.
+export function DateStepper(props: { value: number; onChange: (time: number) => void }) {
+  const now = Date.now();
+  const isToday = new Date(props.value).toDateString() === new Date(now).toDateString();
+  const arrow = {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: colors.surface,
+    alignItems: 'center' as const,
+    justifyContent: 'center' as const,
+  };
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+      <Pressable onPress={() => props.onChange(props.value - DAY)} hitSlop={8} style={arrow}>
+        <Ionicons name="chevron-back" size={20} color={colors.text} />
+      </Pressable>
+      <Text style={{ color: colors.text, fontSize: 16, flex: 1, textAlign: 'center' }}>
+        {isToday ? 'Today' : formatDayLabel(props.value, now)}
+      </Text>
+      <Pressable
+        onPress={() => props.onChange(Math.min(now, props.value + DAY))}
+        hitSlop={8}
+        style={[arrow, isToday && { opacity: 0.3 }]}
+      >
+        <Ionicons name="chevron-forward" size={20} color={colors.text} />
+      </Pressable>
+    </View>
   );
 }
 

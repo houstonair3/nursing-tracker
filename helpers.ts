@@ -256,6 +256,8 @@ export function summarizeDay(
 export type Settings = {
   nightStart: number; // when night begins, in minutes after midnight (19 * 60 = 7:00 PM)
   nightEnd: number; // when night ends, in minutes after midnight (7 * 60 = 7:00 AM)
+  babyName?: string;
+  birthday?: number; // the baby's birthday (a timestamp at midnight)
 };
 
 export const DEFAULT_SETTINGS: Settings = { nightStart: 19 * 60, nightEnd: 7 * 60 };
@@ -446,4 +448,96 @@ export function formatDayLabel(time: number, now: number) {
   const label = formatDate(time);
   const year = new Date(time).getFullYear();
   return year === new Date(now).getFullYear() ? label : `${label}, ${year}`;
+}
+
+// ---- Growth, vaccines, and visits ----
+
+// One measurement from a checkup (or a home scale). Any of the three can be left out.
+export type GrowthEntry = {
+  id: string;
+  time: number; // the day it was measured
+  weightOz?: number; // weight in total ounces (8 lb 3 oz = 131 oz)
+  lengthIn?: number; // length in inches
+  headIn?: number; // head size in inches
+  notes?: string;
+};
+
+// One vaccine given
+export type VaccineEntry = {
+  id: string;
+  time: number; // the day it was given
+  name: string;
+  dose?: string; // free text, like "1st dose"
+  notes?: string;
+};
+
+// What mom has noted for one well-child visit
+export type VisitRecord = {
+  doneAt?: number; // when it was marked as done
+  questions?: string; // her questions for the doctor
+};
+
+// 131 ounces -> "8 lb 3 oz"
+export function formatWeight(totalOunces: number) {
+  const rounded = Math.round(totalOunces * 10) / 10;
+  const pounds = Math.floor(rounded / 16);
+  const ounces = Math.round((rounded - pounds * 16) * 10) / 10;
+  return `${pounds} lb ${ounces} oz`;
+}
+
+// Reads a typed date like "3/14/2026" or "03-14-2026". Returns undefined if it isn't a real date.
+export function parseDate(text: string) {
+  const match = text.trim().match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/);
+  if (!match) return undefined;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  let year = Number(match[3]);
+  if (year < 100) year += 2000;
+  const date = new Date(year, month - 1, day);
+  // Rejects dates like 2/31, which JavaScript would quietly turn into March 3
+  if (date.getMonth() !== month - 1 || date.getDate() !== day) return undefined;
+  return date.getTime();
+}
+
+// A timestamp -> "3/14/2026", for showing in a date box
+export function formatShortDate(time: number) {
+  const date = new Date(time);
+  return `${date.getMonth() + 1}/${date.getDate()}/${date.getFullYear()}`;
+}
+
+// The baby's age, like "3 weeks", "2 months, 1 week", or "1 year, 2 months"
+export function describeAge(birthday: number, now: number) {
+  const days = Math.floor((now - birthday) / (24 * 60 * 60 * 1000));
+  if (days < 0) return 'Not born yet';
+  if (days < 14) return `${days} ${days === 1 ? 'day' : 'days'} old`;
+  const birth = new Date(birthday);
+  const today = new Date(now);
+  let months =
+    (today.getFullYear() - birth.getFullYear()) * 12 + today.getMonth() - birth.getMonth();
+  if (today.getDate() < birth.getDate()) months -= 1;
+  if (months < 1) {
+    const weeks = Math.floor(days / 7);
+    return `${weeks} weeks old`;
+  }
+  if (months < 24) {
+    const monthStart = new Date(birth);
+    monthStart.setMonth(birth.getMonth() + months);
+    const weeks = Math.floor((now - monthStart.getTime()) / (7 * 24 * 60 * 60 * 1000));
+    const monthText = `${months} ${months === 1 ? 'month' : 'months'}`;
+    return weeks > 0
+      ? `${monthText}, ${weeks} ${weeks === 1 ? 'week' : 'weeks'} old`
+      : `${monthText} old`;
+  }
+  const years = Math.floor(months / 12);
+  const extra = months % 12;
+  const yearText = `${years} ${years === 1 ? 'year' : 'years'}`;
+  return extra > 0
+    ? `${yearText}, ${extra} ${extra === 1 ? 'month' : 'months'} old`
+    : `${yearText} old`;
+}
+
+// Midnight at the start of a day
+export function startOfDay(time: number) {
+  const date = new Date(time);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
 }

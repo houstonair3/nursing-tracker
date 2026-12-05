@@ -4,7 +4,11 @@ import {
   type Diaper,
   type Dose,
   type Feed,
+  type GrowthEntry,
   type Temperature,
+  type VaccineEntry,
+  describeAge,
+  formatWeight,
   type MilkType,
   type Settings,
   MILK_LABELS,
@@ -112,6 +116,8 @@ export function buildReport(
   settings: Settings,
   doses: Dose[] = [],
   temps: Temperature[] = [],
+  growth: GrowthEntry[] = [],
+  vaccines: VaccineEntry[] = [],
   today = new Date(),
 ) {
   // One entry per day, oldest first
@@ -143,6 +149,10 @@ export function buildReport(
   lines.push(
     `Feeding summary: ${formatDate(firstDay)} to ${formatDate(today.getTime())} (${days} days, today included)`,
   );
+  if (settings.birthday !== undefined) {
+    const name = settings.babyName ? `${settings.babyName}, ` : '';
+    lines.push(`${name}${describeAge(settings.birthday, today.getTime())}`);
+  }
   lines.push('');
   lines.push(`Daily averages (over ${plural(tracked.length, 'day')} with entries)`);
   lines.push(
@@ -189,6 +199,31 @@ export function buildReport(
     lines.push('Medicines and temperatures');
     for (const item of healthLines) {
       lines.push(`${formatDate(item.time)} ${formatClock(item.time)}: ${item.text}`);
+    }
+  }
+
+  // The 3 most recent measurements, newest first (not limited to this period, so there's a trend)
+  const recentGrowth = [...growth].sort((a, b) => b.time - a.time).slice(0, 3);
+  if (recentGrowth.length > 0) {
+    lines.push('');
+    lines.push('Recent measurements');
+    for (const entry of recentGrowth) {
+      const parts: string[] = [];
+      if (entry.weightOz !== undefined) parts.push(formatWeight(entry.weightOz));
+      if (entry.lengthIn !== undefined) parts.push(`length ${entry.lengthIn} in`);
+      if (entry.headIn !== undefined) parts.push(`head ${entry.headIn} in`);
+      lines.push(`${formatDate(entry.time)}: ${parts.join(', ')}`);
+    }
+  }
+
+  const periodVaccines = vaccines
+    .filter((entry) => entry.time >= firstDay)
+    .sort((a, b) => a.time - b.time);
+  if (periodVaccines.length > 0) {
+    lines.push('');
+    lines.push('Vaccines in this period');
+    for (const entry of periodVaccines) {
+      lines.push(`${formatDate(entry.time)}: ${entry.name}${entry.dose ? ` (${entry.dose})` : ''}`);
     }
   }
 

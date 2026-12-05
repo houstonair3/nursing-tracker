@@ -14,6 +14,9 @@ import {
   type Bottle,
   type Diaper,
   type MilkBag,
+  type GrowthEntry,
+  type VaccineEntry,
+  type VisitRecord,
   type Dose,
   type Medicine,
   type Temperature,
@@ -92,6 +95,9 @@ const MEDICINES_KEY = 'medicines';
 const DOSES_KEY = 'doses';
 const TEMPS_KEY = 'temps';
 const BAGS_KEY = 'milkBags';
+const GROWTH_KEY = 'growth';
+const VACCINES_KEY = 'vaccines';
+const VISITS_KEY = 'visits';
 
 export default function App() {
   // Becomes true once the saved data has been read from the phone
@@ -108,6 +114,10 @@ export default function App() {
   const [doses, setDoses] = useState<Dose[]>([]);
   const [temps, setTemps] = useState<Temperature[]>([]);
   const [bags, setBags] = useState<MilkBag[]>([]);
+  const [growth, setGrowth] = useState<GrowthEntry[]>([]);
+  const [vaccines, setVaccines] = useState<VaccineEntry[]>([]);
+  // What mom noted for each well-child visit, by visit id
+  const [visits, setVisits] = useState<Record<string, VisitRecord>>({});
   // The quote or tip on the start screen
   const [message, setMessage] = useState(pickMessage);
   const [current, setCurrent] = useState<CurrentFeed>(EMPTY_FEED);
@@ -133,6 +143,12 @@ export default function App() {
       if (savedTemps) setTemps(JSON.parse(savedTemps));
       const savedBags = await AsyncStorage.getItem(BAGS_KEY);
       if (savedBags) setBags(JSON.parse(savedBags));
+      const savedGrowth = await AsyncStorage.getItem(GROWTH_KEY);
+      if (savedGrowth) setGrowth(JSON.parse(savedGrowth));
+      const savedVaccines = await AsyncStorage.getItem(VACCINES_KEY);
+      if (savedVaccines) setVaccines(JSON.parse(savedVaccines));
+      const savedVisits = await AsyncStorage.getItem(VISITS_KEY);
+      if (savedVisits) setVisits(JSON.parse(savedVisits));
 
       const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
       if (savedCurrent) {
@@ -207,6 +223,21 @@ export default function App() {
   function saveDoses(next: Dose[]) {
     setDoses(next);
     AsyncStorage.setItem(DOSES_KEY, JSON.stringify(next));
+  }
+
+  function saveGrowth(next: GrowthEntry[]) {
+    setGrowth(next);
+    AsyncStorage.setItem(GROWTH_KEY, JSON.stringify(next));
+  }
+
+  function saveVaccines(next: VaccineEntry[]) {
+    setVaccines(next);
+    AsyncStorage.setItem(VACCINES_KEY, JSON.stringify(next));
+  }
+
+  function saveVisits(next: Record<string, VisitRecord>) {
+    setVisits(next);
+    AsyncStorage.setItem(VISITS_KEY, JSON.stringify(next));
   }
 
   function saveBags(next: MilkBag[]) {
@@ -601,12 +632,24 @@ export default function App() {
             medicines={medicines}
             doses={doses}
             temps={temps}
-            bags={bags}
             onSaveDose={upsertDose}
             onDeleteDose={(id) => saveDoses(doses.filter((item) => item.id !== id))}
             onSaveTemp={(temp) => saveTemps(upsertById(temps, temp))}
             onDeleteTemp={(id) => saveTemps(temps.filter((item) => item.id !== id))}
             settings={settings}
+            backupData={{
+              feeds,
+              bottles,
+              diapers,
+              medicines,
+              doses,
+              temps,
+              bags,
+              growth,
+              vaccines,
+              visits,
+              settings,
+            }}
             onRestore={(data) => {
               saveFeeds(data.feeds);
               saveBottles(data.bottles);
@@ -615,6 +658,10 @@ export default function App() {
               saveDoses(data.doses);
               saveTemps(data.temps);
               saveBags(data.bags);
+              saveGrowth(data.growth);
+              saveVaccines(data.vaccines);
+              saveVisits(data.visits);
+              saveSettings(data.settings);
             }}
           />
         )}
@@ -638,6 +685,16 @@ export default function App() {
             now={now}
             onSaveDose={upsertDose}
             onSaveTemp={(temp) => saveTemps(upsertById(temps, temp))}
+            growth={growth}
+            vaccines={vaccines}
+            onSaveGrowth={(entry) => saveGrowth(upsertById(growth, entry))}
+            onDeleteGrowth={(id) => saveGrowth(growth.filter((item) => item.id !== id))}
+            onSaveVaccine={(entry) => saveVaccines(upsertById(vaccines, entry))}
+            onDeleteVaccine={(id) => saveVaccines(vaccines.filter((item) => item.id !== id))}
+            visits={visits}
+            onSaveVisit={(id, record) => saveVisits({ ...visits, [id]: record })}
+            settings={settings}
+            onSaveSettings={saveSettings}
           />
         )}
       </View>
