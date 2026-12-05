@@ -13,6 +13,7 @@ import {
   type Dose,
   type Feed,
   type Medicine,
+  type MilkBag,
   type Settings,
   type Temperature,
   DIAPER_LABELS,
@@ -80,6 +81,7 @@ type HistoryProps = {
   medicines: Medicine[];
   doses: Dose[];
   temps: Temperature[];
+  bags: MilkBag[]; // only needed so backups include the milk stash
   onSaveDose: (dose: Dose, medicine: Medicine) => void;
   onDeleteDose: (id: string) => void;
   onSaveTemp: (temp: Temperature) => void;
@@ -397,7 +399,7 @@ export default function History(props: HistoryProps) {
         })}
 
         <BackupSection
-          data={{ feeds, bottles, diapers, medicines, doses, temps }}
+          data={{ feeds, bottles, diapers, medicines, doses, temps, bags: props.bags }}
           onRestore={props.onRestore}
         />
       </ScrollView>

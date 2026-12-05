@@ -6,12 +6,14 @@ import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import { colors } from './theme';
 import History from './History';
 import Health from './Health';
+import Stash from './Stash';
 import SettingsModal from './Settings';
 import DetailsFields from './DetailsFields';
 import { BottleModal, DiaperModal } from './LogModals';
 import {
   type Bottle,
   type Diaper,
+  type MilkBag,
   type Dose,
   type Medicine,
   type Temperature,
@@ -37,9 +39,10 @@ import {
   summarizeDay,
   upsertById,
   upsertMedicine,
+  newId,
 } from './helpers';
 
-type Tab = 'feed' | 'history' | 'health';
+type Tab = 'feed' | 'history' | 'stash' | 'health';
 // The steps of recording a feed
 type Stage = 'idle' | 'feeding' | 'review';
 // What is being timed: one side, both sides, or nothing (paused)
@@ -88,6 +91,7 @@ const SETTINGS_KEY = 'settings';
 const MEDICINES_KEY = 'medicines';
 const DOSES_KEY = 'doses';
 const TEMPS_KEY = 'temps';
+const BAGS_KEY = 'milkBags';
 
 export default function App() {
   // Becomes true once the saved data has been read from the phone
@@ -103,6 +107,7 @@ export default function App() {
   const [medicines, setMedicines] = useState<Medicine[]>([]);
   const [doses, setDoses] = useState<Dose[]>([]);
   const [temps, setTemps] = useState<Temperature[]>([]);
+  const [bags, setBags] = useState<MilkBag[]>([]);
   // The quote or tip on the start screen
   const [message, setMessage] = useState(pickMessage);
   const [current, setCurrent] = useState<CurrentFeed>(EMPTY_FEED);
@@ -126,6 +131,8 @@ export default function App() {
       if (savedDoses) setDoses(JSON.parse(savedDoses));
       const savedTemps = await AsyncStorage.getItem(TEMPS_KEY);
       if (savedTemps) setTemps(JSON.parse(savedTemps));
+      const savedBags = await AsyncStorage.getItem(BAGS_KEY);
+      if (savedBags) setBags(JSON.parse(savedBags));
 
       const savedCurrent = await AsyncStorage.getItem(CURRENT_KEY);
       if (savedCurrent) {
@@ -200,6 +207,16 @@ export default function App() {
   function saveDoses(next: Dose[]) {
     setDoses(next);
     AsyncStorage.setItem(DOSES_KEY, JSON.stringify(next));
+  }
+
+  function saveBags(next: MilkBag[]) {
+    setBags(next);
+    AsyncStorage.setItem(BAGS_KEY, JSON.stringify(next));
+  }
+
+  // Saves several changed bags at once (used by the thaw planner)
+  function updateBags(changed: MilkBag[]) {
+    saveBags(changed.reduce((list, bag) => upsertById(list, bag), bags));
   }
 
   function saveTemps(next: Temperature[]) {
@@ -295,6 +312,31 @@ export default function App() {
     };
     saveFeeds([...feeds, feed]);
     resetFeed();
+
+    // After pumping, offer to add the milk to the stash
+    const ounces = (feed.leftOunces ?? 0) + (feed.rightOunces ?? 0);
+    if (feed.kind === 'pump' && ounces > 0) {
+      const store = (status: 'fridge' | 'freezer') =>
+        saveBags([
+          ...bags,
+          {
+            id: newId(),
+            pumpedAt: feed.startTime,
+            ounces: Math.round(ounces * 100) / 100,
+            status,
+            frozenAt: status === 'freezer' ? Date.now() : undefined,
+          },
+        ]);
+      Alert.alert(
+        'Add to your milk stash?',
+        `${Math.round(ounces * 100) / 100} oz from this session`,
+        [
+          { text: 'Fridge', onPress: () => store('fridge') },
+          { text: 'Freezer', onPress: () => store('freezer') },
+          { text: 'Not now', style: 'cancel' },
+        ],
+      );
+    }
   }
 
   function confirmDiscard() {
@@ -559,6 +601,7 @@ export default function App() {
             medicines={medicines}
             doses={doses}
             temps={temps}
+            bags={bags}
             onSaveDose={upsertDose}
             onDeleteDose={(id) => saveDoses(doses.filter((item) => item.id !== id))}
             onSaveTemp={(temp) => saveTemps(upsertById(temps, temp))}
@@ -571,7 +614,19 @@ export default function App() {
               saveMedicines(data.medicines);
               saveDoses(data.doses);
               saveTemps(data.temps);
+              saveBags(data.bags);
             }}
+          />
+        )}
+
+        {tab === 'stash' && (
+          <Stash
+            bags={bags}
+            bottles={bottles}
+            now={now}
+            onSaveBag={(bag) => saveBags(upsertById(bags, bag))}
+            onSaveBags={updateBags}
+            onDeleteBag={(id) => saveBags(bags.filter((item) => item.id !== id))}
           />
         )}
 
@@ -603,6 +658,14 @@ export default function App() {
             color={tab === 'history' ? colors.accent : colors.textSoft}
           />
           <Text style={[styles.tabLabel, tab === 'history' && styles.tabLabelActive]}>History</Text>
+        </Pressable>
+        <Pressable onPress={() => setTab('stash')} style={styles.tabButton}>
+          <Ionicons
+            name="snow-outline"
+            size={24}
+            color={tab === 'stash' ? colors.accent : colors.textSoft}
+          />
+          <Text style={[styles.tabLabel, tab === 'stash' && styles.tabLabelActive]}>Stash</Text>
         </Pressable>
         <Pressable onPress={() => setTab('health')} style={styles.tabButton}>
           <Ionicons

@@ -357,3 +357,93 @@ export function upsertMedicine(list: Medicine[], medicine: Medicine) {
       )
     : [...list, medicine];
 }
+
+// ---- Milk stash ----
+
+export type BagStatus = 'fridge' | 'freezer' | 'thawed' | 'used' | 'tossed';
+
+// One bag (or bottle) of pumped milk in the fridge or freezer
+export type MilkBag = {
+  id: string;
+  pumpedAt: number; // when the milk was pumped
+  ounces: number;
+  status: BagStatus;
+  frozenAt?: number; // when it went into the freezer
+  thawedAt?: number; // when it was marked as thawed
+  doneAt?: number; // when it was used or thrown out
+  notes?: string;
+};
+
+export const BAG_STATUS_LABELS: Record<BagStatus, string> = {
+  fridge: 'Fridge',
+  freezer: 'Freezer',
+  thawed: 'Thawed',
+  used: 'Used',
+  tossed: 'Tossed',
+};
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+
+// Adds whole months to a timestamp (Jan 15 + 6 months = Jul 15)
+function addMonths(time: number, months: number) {
+  const date = new Date(time);
+  date.setMonth(date.getMonth() + months);
+  return date.getTime();
+}
+
+// When a bag should be used by, following the CDC's guidelines for healthy, full-term babies:
+// fridge: up to 4 days after pumping
+// freezer: within 6 months is best, up to 12 months is acceptable (counted from when it was frozen)
+// thawed in the fridge: within 24 hours of being completely thawed, and never refrozen
+export function bagDeadlines(bag: MilkBag): { best?: number; latest?: number } {
+  if (bag.status === 'fridge') return { latest: bag.pumpedAt + 4 * DAY };
+  if (bag.status === 'freezer') {
+    const frozen = bag.frozenAt ?? bag.pumpedAt;
+    return { best: addMonths(frozen, 6), latest: addMonths(frozen, 12) };
+  }
+  if (bag.status === 'thawed') return { latest: (bag.thawedAt ?? Date.now()) + DAY };
+  return {};
+}
+
+// Bags still in the fridge or freezer (or thawed), oldest first
+export function activeBags(bags: MilkBag[], status: BagStatus) {
+  return bags
+    .filter((bag) => bag.status === status)
+    .sort((a, b) => (a.frozenAt ?? a.pumpedAt) - (b.frozenAt ?? b.pumpedAt));
+}
+
+export function totalOunces(bags: MilkBag[]) {
+  return Math.round(bags.reduce((sum, bag) => sum + bag.ounces, 0) * 100) / 100;
+}
+
+// Average ounces of breast milk (or mixed) per day from bottles, over the last 7 days that had
+// any. Returns undefined if there are no such bottles yet.
+export function averageBottleOunces(bottles: Bottle[], now: number) {
+  const recent = bottles.filter(
+    (bottle) => bottle.milk !== 'formula' && bottle.time >= now - 7 * DAY,
+  );
+  if (recent.length === 0) return undefined;
+  const days = new Set(recent.map((bottle) => dayKey(new Date(bottle.time)))).size;
+  const total = recent.reduce((sum, bottle) => sum + bottle.ounces, 0);
+  return Math.round((total / days) * 10) / 10;
+}
+
+// The oldest freezer bags that together add up to at least `needed` ounces
+export function pickBagsToThaw(bags: MilkBag[], needed: number) {
+  const picked: MilkBag[] = [];
+  let sum = 0;
+  for (const bag of activeBags(bags, 'freezer')) {
+    if (sum >= needed) break;
+    picked.push(bag);
+    sum += bag.ounces;
+  }
+  return picked;
+}
+
+// "Thu, Dec 4" for dates this year, "Thu, Dec 4, 2025" otherwise
+export function formatDayLabel(time: number, now: number) {
+  const label = formatDate(time);
+  const year = new Date(time).getFullYear();
+  return year === new Date(now).getFullYear() ? label : `${label}, ${year}`;
+}

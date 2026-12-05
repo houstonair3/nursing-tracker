@@ -2,10 +2,40 @@ import { useState } from 'react';
 import { Alert, Modal, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { colors } from './theme';
-import { type Bottle, type Diaper, type Feed, migrateFeed } from './helpers';
+import {
+  type Bottle,
+  type Diaper,
+  type Dose,
+  type Feed,
+  type Medicine,
+  type MilkBag,
+  type Temperature,
+  migrateFeed,
+  upsertMedicine,
+} from './helpers';
 
 // Everything the app stores, in one bundle
-export type AppData = { feeds: Feed[]; bottles: Bottle[]; diapers: Diaper[] };
+export type AppData = {
+  feeds: Feed[];
+  bottles: Bottle[];
+  diapers: Diaper[];
+  medicines: Medicine[];
+  doses: Dose[];
+  temps: Temperature[];
+  bags: MilkBag[];
+};
+
+// How many entries are in the data (medicines are a list of names, so not counted)
+function countEntries(data: AppData) {
+  return (
+    data.feeds.length +
+    data.bottles.length +
+    data.diapers.length +
+    data.doses.length +
+    data.temps.length +
+    data.bags.length
+  );
+}
 
 // Marks the text as one of this app's backups
 const BACKUP_TAG = 'nursing-tracker-backup';
@@ -24,6 +54,11 @@ function readBackup(text: string): AppData | null {
       feeds: Array.isArray(parsed.feeds) ? parsed.feeds.map(migrateFeed) : [],
       bottles: Array.isArray(parsed.bottles) ? parsed.bottles : [],
       diapers: Array.isArray(parsed.diapers) ? parsed.diapers : [],
+      // Backups made before the Health tab don't have these, so they start empty
+      medicines: Array.isArray(parsed.medicines) ? parsed.medicines : [],
+      doses: Array.isArray(parsed.doses) ? parsed.doses : [],
+      temps: Array.isArray(parsed.temps) ? parsed.temps : [],
+      bags: Array.isArray(parsed.bags) ? parsed.bags : [],
     };
   } catch {
     return null;
@@ -47,7 +82,7 @@ export default function BackupSection({ data, onRestore }: BackupSectionProps) {
   const [pasted, setPasted] = useState('');
 
   function backUp() {
-    const count = data.feeds.length + data.bottles.length + data.diapers.length;
+    const count = countEntries(data);
     Alert.alert(
       'Back up your data',
       `This copies all ${count} entries as text. Save it somewhere safe, like Notes or an email to yourself.`,
@@ -76,7 +111,7 @@ export default function BackupSection({ data, onRestore }: BackupSectionProps) {
       return;
     }
 
-    const count = backup.feeds.length + backup.bottles.length + backup.diapers.length;
+    const count = countEntries(backup);
     const finish = (restored: AppData) => {
       onRestore(restored);
       setRestoreOpen(false);
@@ -91,6 +126,17 @@ export default function BackupSection({ data, onRestore }: BackupSectionProps) {
             feeds: mergeById(data.feeds, backup.feeds),
             bottles: mergeById(data.bottles, backup.bottles),
             diapers: mergeById(data.diapers, backup.diapers),
+            // Keep the phone's medicine settings, and add any medicines it doesn't have yet
+            medicines: backup.medicines.reduce(
+              (list, medicine) =>
+                list.some((item) => item.name.toLowerCase() === medicine.name.toLowerCase())
+                  ? list
+                  : upsertMedicine(list, medicine),
+              data.medicines,
+            ),
+            doses: mergeById(data.doses, backup.doses),
+            temps: mergeById(data.temps, backup.temps),
+            bags: mergeById(data.bags, backup.bags),
           }),
       },
       {
